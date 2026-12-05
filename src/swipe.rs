@@ -13,7 +13,7 @@ pub(super) const MAX_FINGERS: usize = 4;
 /// How far three or four fingers must travel horizontally (as a whole percentage
 /// of the trackpad's width, `3..=40`) before [`SwipeTracker`] fires a workspace
 /// step: `settings.trackpad_swipe_threshold`.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Deserialize, serde::Serialize)]
 pub struct SwipeThreshold(u8);
 
 impl SwipeThreshold {
@@ -84,7 +84,7 @@ pub(super) fn centroid(touches: &[(f64, f64)]) -> (f64, f64) {
 /// How many fingers made a swipe. Spaceman steps workspaces on the count
 /// `Config::swipe_fingers` picks (`settings.trackpad_swipe_fingers`, default 3)
 /// and leaves the other to macOS.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, serde::Deserialize, serde::Serialize)]
 pub enum Fingers {
     #[default]
     Three,

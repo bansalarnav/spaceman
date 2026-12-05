@@ -2,7 +2,7 @@ use std::{fmt, str::FromStr};
 
 use crate::{PhysicalWindowId, Rect, WorkspaceId};
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Deserialize, serde::Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Direction {
     Left,

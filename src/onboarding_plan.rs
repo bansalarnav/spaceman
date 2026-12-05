@@ -21,7 +21,7 @@ pub const LAPTOP_WIDTH: i32 = 1728;
 const SMALL_SIDE: i32 = 480;
 
 /// A window as the plan sees it. There is no title field to leak.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Deserialize, serde::Serialize)]
 pub struct OpenWindow {
     pub resizable: bool,
     pub width: i32,
@@ -34,7 +34,7 @@ impl OpenWindow {
     }
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq, serde::Deserialize, serde::Serialize)]
 pub struct OpenApp {
     pub bundle_id: String,
     /// The app's `LSApplicationCategoryType`, for apps the role table doesn't know.
@@ -43,7 +43,7 @@ pub struct OpenApp {
 }
 
 /// A display: its usable width and the workspaces that show on it, in order.
-#[derive(Clone, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Debug, Default, Eq, PartialEq, serde::Deserialize, serde::Serialize)]
 pub struct Lane {
     pub width: i32,
     pub workspaces: Vec<WorkspaceId>,
@@ -57,7 +57,7 @@ impl Lane {
     }
 }
 
-#[derive(Clone, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Debug, Default, Eq, PartialEq, serde::Deserialize, serde::Serialize)]
 pub struct Inventory {
     pub apps: Vec<OpenApp>,
     pub main: Lane,
@@ -115,7 +115,7 @@ impl Inventory {
 }
 
 /// What an app is for, which decides the workspace it starts on.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Deserialize, serde::Serialize)]
 pub enum Role {
     Web,
     Code,
@@ -324,13 +324,13 @@ pub struct Plan {
 }
 
 /// Where one of an app's windows goes.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Deserialize, serde::Serialize)]
 pub enum ArrangedSlot {
     Tile(WorkspaceId),
     Float,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq, serde::Deserialize, serde::Serialize)]
 pub struct ArrangedApp {
     pub bundle_id: String,
     /// The app's windows in a stable order; windows past the last slot follow it.
@@ -339,7 +339,7 @@ pub struct ArrangedApp {
 
 /// A plan as the worker applies it: per app, where each open window goes. No titles and no
 /// native handles, so it may cross threads.
-#[derive(Clone, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Debug, Default, Eq, PartialEq, serde::Deserialize, serde::Serialize)]
 pub struct Arrangement {
     pub apps: Vec<ArrangedApp>,
 }

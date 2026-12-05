@@ -37,7 +37,7 @@ impl WindowIdentity {
 }
 
 /// The window a switch focuses on the workspace it shows.
-#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, serde::Deserialize, serde::Serialize)]
 pub enum SwitchWindowTarget {
     /// The tile in this slot.
     Slot(SlotId),

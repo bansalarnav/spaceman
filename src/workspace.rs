@@ -24,7 +24,7 @@ pub enum DisplaySelector {
     Preferred(String),
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub enum DisplayTarget {
     Next,
     Prev,
@@ -33,7 +33,7 @@ pub enum DisplayTarget {
 
 /// One step along a display's workspaces, in `settings.workspace_order`: `switch next|prev`
 /// and `move next|prev` (the Workspace Steps Lab). Steps stop at either end.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub enum WorkspaceStep {
     Next,
     Prev,

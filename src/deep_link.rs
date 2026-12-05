@@ -31,7 +31,7 @@ pub const MAX_SEGMENT_LEN: usize = 64;
 /// Includes panes that may not be registered in every build (`Labs`, `Layout`,
 /// `WhatsNew`) so links parse deterministically and fall back cleanly to the
 /// default Settings pane while preserving their requested highlight target.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Deserialize, serde::Serialize)]
 pub enum DeepLinkPane {
     General,
     Rules,
@@ -94,7 +94,7 @@ pub enum DeepLink {
 }
 
 /// The resolved UI destination passed to Settings when a deep link opens.
-#[derive(Clone, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Debug, Default, Eq, PartialEq, serde::Deserialize, serde::Serialize)]
 pub struct OpenTarget {
     /// Target Settings pane, or `None` for the default pane.
     pub pane: Option<DeepLinkPane>,

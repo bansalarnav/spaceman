@@ -37,7 +37,7 @@ pub const fn hud_preview_rect(portrait: bool) -> Rect {
 }
 
 /// Actions the in-process Rune window or HUD overlay can send to the agent loop.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq, serde::Deserialize, serde::Serialize)]
 pub enum UiAction {
     ToggleAutomatic,
     /// The first-run setup tour finished: automatic tiling may start.
@@ -115,7 +115,7 @@ impl From<UiAction> for Action {
     }
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Deserialize, serde::Serialize)]
 pub enum UiHudKind {
     Workspace,
     Moved,
@@ -123,7 +123,7 @@ pub enum UiHudKind {
     Fullscreen { enabled: bool },
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq, serde::Deserialize, serde::Serialize)]
 pub enum UiHudLayout {
     Split(Vec<Rect>),
     Fullscreen,
@@ -138,7 +138,7 @@ pub const HUD_MAX_FLOATING: usize = 8;
 
 /// Transient, title-free status toast shown in the non-activating HUD overlay, even when
 /// the Workspace HUD is turned off.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq, serde::Deserialize, serde::Serialize)]
 pub struct UiHudToast {
     pub message: String,
     pub paused: bool,
@@ -165,7 +165,7 @@ impl UiHudToast {
 /// Title-free Workspace HUD event emitted on explicit user actions and when a
 /// tiled window joins a visible Fullscreen Layout workspace: every display's
 /// row of workspaces, with their layouts and the bundle IDs of the apps in them.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq, serde::Deserialize, serde::Serialize)]
 pub struct UiHudEvent {
     /// The workspace the action was on: switched to, moved to, or relaid.
     pub workspace: WorkspaceId,
@@ -174,7 +174,7 @@ pub struct UiHudEvent {
 }
 
 /// One display's row: its visible workspace and every other one holding windows, in order.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq, serde::Deserialize, serde::Serialize)]
 pub struct UiHudDisplay {
     /// The display's ID, as `DisplayOutput::id` gives it.
     pub id: String,
@@ -190,7 +190,7 @@ pub struct UiHudDisplay {
     pub portrait: bool,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq, serde::Deserialize, serde::Serialize)]
 pub struct UiHudWorkspace {
     pub workspace: WorkspaceId,
     /// Fullscreen Layout: the first tile is the window in front.
@@ -201,7 +201,7 @@ pub struct UiHudWorkspace {
     pub floating: Vec<String>,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq, serde::Deserialize, serde::Serialize)]
 pub struct UiHudTile {
     /// The tile's slot, stable while the window keeps its place.
     pub key: u64,
@@ -223,7 +223,7 @@ impl UiHudEvent {
     }
 }
 
-#[derive(Clone, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Debug, Default, Eq, PartialEq, serde::Deserialize, serde::Serialize)]
 pub enum UiLaunchAtLogin {
     #[default]
     Off,
@@ -253,7 +253,7 @@ impl UiLaunchAtLogin {
 }
 
 /// What the in-app updater is doing (`crate::updater`).
-#[derive(Clone, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Debug, Default, Eq, PartialEq, serde::Deserialize, serde::Serialize)]
 pub enum UiUpdateStatus {
     /// Updates are off for this copy: turned off, or not in a `Spaceman.app`.
     #[default]
@@ -327,7 +327,7 @@ impl UiUpdateStatus {
 
 /// Active Secure Event Input hold, published once it outlasts a routine blip (or swallows an
 /// Option press) and cleared as soon as Secure Input ends.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq, serde::Deserialize, serde::Serialize)]
 pub enum UiSecureInput {
     /// macOS attributed Secure Input to a specific app (such as `"1Password"`).
     App(String),
@@ -337,7 +337,7 @@ pub enum UiSecureInput {
     Unknown,
 }
 
-#[derive(Clone, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Debug, Default, Eq, PartialEq, serde::Deserialize, serde::Serialize)]
 pub struct UiAgentSnapshot {
     pub accessibility: bool,
     pub automatic: bool,
@@ -373,7 +373,7 @@ impl UiAgentSnapshot {
 }
 
 /// Interactive finger-tracked HUD scrub update (`[labs] swipe_scrub`, #831).
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Deserialize, serde::Serialize)]
 pub enum UiHudScrub {
     /// Fingers are gliding horizontally across `row`'s workspaces at continuous `position`
     /// (in workspace index units, softly rubber-banded past ends); `selected` is the
@@ -395,7 +395,7 @@ pub enum UiHudScrub {
 }
 
 /// The Window overlay Lab's chord was held long enough (with what it shows), or let go.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq, serde::Deserialize, serde::Serialize)]
 pub enum UiWindowOverlayNews {
     Show(UiWindowOverlay),
     Hide,
@@ -403,14 +403,14 @@ pub enum UiWindowOverlayNews {
 
 /// Title-free drop-slot outline shown in the non-activating drag overlay while
 /// previewing a tile drag, in global screen coordinates paired with its display.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq, serde::Deserialize, serde::Serialize)]
 pub struct UiDragOutline {
     pub display_id: String,
     pub screen: Rect,
     pub frame: Rect,
 }
 
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, serde::Deserialize, serde::Serialize)]
 pub struct UiNews {
     pub snapshot: Option<UiAgentSnapshot>,
     pub hud: Option<UiHudEvent>,
@@ -427,6 +427,42 @@ pub struct UiNews {
     /// Windows whose original size Undo couldn't restore.
     pub undo_kept: Option<usize>,
     pub config_changed: bool,
+}
+
+impl UiNews {
+    #[must_use]
+    pub const fn is_empty(&self) -> bool {
+        self.snapshot.is_none()
+            && self.hud.is_none()
+            && self.hud_scrub.is_none()
+            && self.toast.is_none()
+            && self.window_overlay.is_none()
+            && self.drag_outline.is_none()
+            && self.switcher.is_none()
+            && self.inventory.is_none()
+            && self.undo_kept.is_none()
+            && !self.config_changed
+    }
+
+    /// Whether this batch contains a visible overlay or interactive update that should spawn the
+    /// on-demand `--ui-host` child process if it is not already running.
+    #[must_use]
+    pub fn requires_ui_launch(&self) -> bool {
+        self.hud.is_some()
+            || self.hud_scrub.is_some()
+            || self.toast.is_some()
+            || matches!(self.window_overlay, Some(UiWindowOverlayNews::Show(_)))
+            || matches!(self.drag_outline, Some(Some(_)))
+            || self.switcher.as_ref().is_some_and(|s| s.open)
+            || self.inventory.is_some()
+            || self.undo_kept.is_some()
+    }
+}
+
+#[derive(Clone)]
+enum ActionSink {
+    Channel(Sender<Action>),
+    Callback(Arc<dyn Fn(UiAction) + Send + Sync>),
 }
 
 #[derive(Default)]
@@ -450,15 +486,81 @@ struct SharedState {
 /// Thread-safe bridge between the main-thread agent pump and the Rune window.
 #[derive(Clone)]
 pub struct UiBridge {
-    actions: Sender<Action>,
+    actions: ActionSink,
     shared: Arc<Mutex<SharedState>>,
 }
 
 impl UiBridge {
     pub(super) fn new(actions: Sender<Action>) -> Self {
         Self {
-            actions,
+            actions: ActionSink::Channel(actions),
             shared: Arc::new(Mutex::new(SharedState::default())),
+        }
+    }
+
+    /// Creates a detached bridge for the out-of-process `--ui-host` child, forwarding `UiAction`
+    /// values over IPC instead of an in-process channel.
+    #[must_use]
+    pub fn detached(send_action: Arc<dyn Fn(UiAction) + Send + Sync>) -> Self {
+        Self {
+            actions: ActionSink::Callback(send_action),
+            shared: Arc::new(Mutex::new(SharedState::default())),
+        }
+    }
+
+    /// Returns the most recently published agent snapshot, if any.
+    #[must_use]
+    pub fn last_snapshot(&self) -> Option<UiAgentSnapshot> {
+        self.shared
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .last
+            .clone()
+    }
+
+    /// Merges a `UiNews` batch received over IPC into this bridge and wakes the UI.
+    pub fn push_news(&self, news: UiNews) {
+        if news.is_empty() {
+            return;
+        }
+        let waker = {
+            let mut shared = self
+                .shared
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if let Some(snapshot) = news.snapshot {
+                shared.last = Some(snapshot.clone());
+                shared.pending_snapshot = Some(snapshot);
+            }
+            if let Some(hud) = news.hud {
+                shared.pending_hud = Some(hud);
+            }
+            if let Some(scrub) = news.hud_scrub {
+                shared.pending_hud_scrub = Some(scrub);
+            }
+            if let Some(toast) = news.toast {
+                shared.pending_toast = Some(toast);
+            }
+            if let Some(overlay) = news.window_overlay {
+                shared.pending_window_overlay = Some(overlay);
+            }
+            if let Some(outline) = news.drag_outline {
+                shared.pending_drag_outline = Some(outline);
+            }
+            if let Some(switcher) = news.switcher {
+                shared.pending_switcher = Some(switcher);
+            }
+            if let Some(inventory) = news.inventory {
+                shared.pending_inventory = Some(inventory);
+            }
+            if let Some(undo_kept) = news.undo_kept {
+                shared.pending_undo_kept = Some(undo_kept);
+            }
+            shared.config_changed |= news.config_changed;
+            shared.waker.clone()
+        };
+        if let Some(waker) = waker {
+            waker();
         }
     }
 
@@ -540,7 +642,10 @@ impl UiBridge {
     }
 
     pub fn send(&self, action: UiAction) {
-        drop(self.actions.send(action.into()));
+        match &self.actions {
+            ActionSink::Channel(sender) => drop(sender.send(action.into())),
+            ActionSink::Callback(callback) => callback(action),
+        }
     }
 
     pub(super) fn publish_hud(&self, event: UiHudEvent) {

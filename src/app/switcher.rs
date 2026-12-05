@@ -8,7 +8,7 @@ use super::*;
 use crate::window_mru::{MruEntry, SwitchWindowTarget, WindowIdentity};
 
 /// Everything the Desk Switcher draws, as of the worker's last command.
-#[derive(Clone, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Debug, Default, Eq, PartialEq, serde::Deserialize, serde::Serialize)]
 pub struct UiSwitcherSnapshot {
     /// The most recently focused managed window, while it still has focus: `None` while an
     /// unmanaged window (Settings, Spotlight, a dialog) or nothing holds it, so a quick `⌘Tab`
@@ -82,7 +82,7 @@ impl UiSwitcherSnapshot {
 
 /// What the `⌘Tab` switcher shows now, published as it opens, moves and closes, for the switcher
 /// panel to draw.
-#[derive(Clone, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Debug, Default, Eq, PartialEq, serde::Deserialize, serde::Serialize)]
 pub struct UiSwitcherState {
     pub open: bool,
     /// Where letting go of `⌘` goes.
@@ -100,7 +100,7 @@ pub struct UiSwitcherState {
 
 /// A window dropped in the open switcher: onto `to`'s desk (`float: Some(false)`, tiled there)
 /// or its float shelf (`Some(true)`).
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Deserialize, serde::Serialize)]
 pub struct UiSwitcherDrop {
     pub workspace: WorkspaceId,
     pub target: SwitchWindowTarget,
@@ -109,7 +109,7 @@ pub struct UiSwitcherDrop {
 }
 
 /// One app in the switcher's row. Never a title.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq, serde::Deserialize, serde::Serialize)]
 pub struct UiSwitcherApp {
     pub bundle: Option<String>,
     /// Its windows, most recent first.
@@ -117,14 +117,14 @@ pub struct UiSwitcherApp {
 }
 
 /// A workspace and, unless it has none, the window on it.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Deserialize, serde::Serialize)]
 pub struct UiSwitcherSelection {
     pub workspace: WorkspaceId,
     pub target: Option<SwitchWindowTarget>,
 }
 
 /// One window the switcher can commit to with `switch-target`.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq, serde::Deserialize, serde::Serialize)]
 pub struct UiSwitcherWindow {
     pub workspace: WorkspaceId,
     pub target: SwitchWindowTarget,
@@ -133,7 +133,7 @@ pub struct UiSwitcherWindow {
     pub window: u32,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq, serde::Deserialize, serde::Serialize)]
 pub struct UiSwitcherDisplay {
     /// The display's ID, as `DisplayOutput::id` gives it.
     pub id: String,
@@ -179,7 +179,7 @@ impl UiSwitcherDisplay {
     }
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq, serde::Deserialize, serde::Serialize)]
 pub struct UiSwitcherWorkspace {
     pub workspace: WorkspaceId,
     pub fullscreen: bool,
@@ -191,7 +191,7 @@ pub struct UiSwitcherWorkspace {
     pub rank: Option<usize>,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq, serde::Deserialize, serde::Serialize)]
 pub struct UiSwitcherTile {
     pub tile: UiHudTile,
     /// The window number of the slot's window, when it has one.
@@ -201,7 +201,7 @@ pub struct UiSwitcherTile {
     pub active: bool,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq, serde::Deserialize, serde::Serialize)]
 pub struct UiSwitcherFloat {
     pub window_id: u32,
     pub bundle: Option<String>,

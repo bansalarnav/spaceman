@@ -10,7 +10,7 @@ use crate::{
 };
 
 /// The parsed `[shortcuts]` table.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq, serde::Deserialize, serde::Serialize)]
 pub struct Shortcuts {
     /// Keep the built-in shortcuts that no binding overrides.
     pub defaults: bool,
@@ -86,7 +86,7 @@ impl Shortcuts {
     }
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq, serde::Deserialize, serde::Serialize)]
 pub struct Binding {
     pub chord: Chord,
     /// `None` unbinds the chord, so no built-in shortcut claims it either.
@@ -95,13 +95,26 @@ pub struct Binding {
     pub source: String,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, PartialOrd, Ord)]
+#[derive(
+    Clone, Copy, Debug, Eq, PartialEq, PartialOrd, Ord, serde::Deserialize, serde::Serialize,
+)]
 pub struct Chord {
     pub modifiers: Modifiers,
     pub key: Key,
 }
 
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, PartialOrd, Ord)]
+#[derive(
+    Clone,
+    Copy,
+    Debug,
+    Default,
+    Eq,
+    PartialEq,
+    PartialOrd,
+    Ord,
+    serde::Deserialize,
+    serde::Serialize,
+)]
 pub struct Modifiers {
     pub command: bool,
     pub control: bool,
@@ -281,7 +294,9 @@ pub fn is_built_in_chord(chord: Chord, base: Modifiers, named_workspaces: &[Work
     }
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, PartialOrd, Ord)]
+#[derive(
+    Clone, Copy, Debug, Eq, PartialEq, PartialOrd, Ord, serde::Deserialize, serde::Serialize,
+)]
 pub enum Key {
     /// A character, found on whatever key types it in the active keyboard layout.
     Character(char),
@@ -292,7 +307,7 @@ pub enum Key {
 }
 
 /// What a binding does. The vocabulary is `spaceman ctl`'s.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq, serde::Deserialize, serde::Serialize)]
 pub enum Command {
     Switch(WorkspaceId),
     Move(WorkspaceId),

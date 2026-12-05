@@ -19,7 +19,7 @@ const SWAP_SIDES: [Direction; 4] = [
 
 /// What the window overlay asks the worker for. Every one answers with a fresh
 /// [`UiWindowOverlay`].
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq, serde::Deserialize, serde::Serialize)]
 pub enum WindowOverlayCommand {
     /// Only read what the overlay shows.
     Snapshot,
@@ -37,12 +37,12 @@ pub enum WindowOverlayCommand {
 }
 
 /// Every visible window, by display, for the overlay's cards.
-#[derive(Clone, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Debug, Default, Eq, PartialEq, serde::Deserialize, serde::Serialize)]
 pub struct UiWindowOverlay {
     pub displays: Vec<UiWindowOverlayDisplay>,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq, serde::Deserialize, serde::Serialize)]
 pub struct UiWindowOverlayDisplay {
     /// The display's ID, as `DisplayOutput::id` gives it.
     pub id: String,
@@ -61,7 +61,7 @@ pub struct UiWindowOverlayDisplay {
     pub windows: Vec<UiWindowOverlayWindow>,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq, serde::Deserialize, serde::Serialize)]
 pub struct UiWindowOverlayWorkspace {
     pub workspace: WorkspaceId,
     /// How many windows it holds, tiles and floats.
@@ -86,7 +86,7 @@ impl UiWindowOverlayWorkspace {
     }
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq, serde::Deserialize, serde::Serialize)]
 pub struct UiWindowOverlayWindow {
     pub window: crate::PhysicalWindowId,
     /// For the app's icon and name; never a title.
