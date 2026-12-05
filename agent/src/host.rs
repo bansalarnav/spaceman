@@ -176,7 +176,7 @@ define_class!(
             _app: *mut AnyObject,
             _has_visible_windows: Bool,
         ) -> Bool {
-            let _ = self.ivars().ui.send(DaemonToUi::OpenSettings, true);
+            drop(self.ivars().ui.send(DaemonToUi::OpenSettings, true));
             Bool::YES
         }
     }
@@ -388,7 +388,10 @@ pub fn run() -> Result<(), String> {
         }
         UiToDaemon::OpenUrl(url) => {
             if let Ok(link) = spaceman::deep_link::parse_url(&url) {
-                let _ = spaceman::control::send(&["open".into(), link.canonical_url()]);
+                drop(spaceman::control::send(&[
+                    "open".into(),
+                    link.canonical_url(),
+                ]));
             }
         }
     }))?;
@@ -426,9 +429,9 @@ pub fn run() -> Result<(), String> {
     bridge.set_waker(Arc::new(signal_fast_wake));
 
     if let Some(target) = initial_target {
-        let _ = ui.send(DaemonToUi::OpenTarget(target), true);
+        drop(ui.send(DaemonToUi::OpenTarget(target), true));
     } else if open_at_launch {
-        let _ = ui.send(DaemonToUi::OpenSettings, true);
+        drop(ui.send(DaemonToUi::OpenSettings, true));
     }
 
     let block = RcBlock::new(|_: NonNull<NSTimer>| {
@@ -510,7 +513,10 @@ fn run_pump(fast_only: bool) {
         let news = state.bridge.take_news();
         if !news.is_empty() {
             let spawn = news.requires_ui_launch();
-            let _ = state.ui.send(DaemonToUi::News(news), spawn);
+            drop(state.ui.send(DaemonToUi::News(Box::new(news)), spawn));
+        }
+        if !fast_only {
+            state.ui.reap_exited();
         }
         PumpAttempt::Ran(Some(outcome))
     });

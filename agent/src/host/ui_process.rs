@@ -143,21 +143,28 @@ impl UiProcessManager {
         Ok(())
     }
 
+    /// Reaps an exited `--ui-host` child if it has already terminated.
+    pub(super) fn reap_exited(&self) {
+        if let Ok(mut state) = self.state.lock() {
+            let _ = state.child_alive();
+        }
+    }
+
     /// Sends `DaemonToUi::Quit`, closes the parent-death pipe, and removes the socket file.
     pub(super) fn shutdown(&self) {
         self.shutting_down.store(true, Ordering::Release);
         if let Ok(mut state) = self.state.lock() {
             if let Some(writer) = state.writer.as_mut() {
-                let _ = write_frame(writer, &DaemonToUi::Quit);
+                drop(write_frame(writer, &DaemonToUi::Quit));
             }
             state.writer = None;
             if let Some(mut active) = state.child.take() {
                 drop(active._parent_pipe);
-                let _ = active.child.try_wait();
+                drop(active.child.try_wait());
             }
             state.pending.clear();
         }
-        let _ = fs::remove_file(&self.socket);
+        drop(fs::remove_file(&self.socket));
     }
 }
 
@@ -196,56 +203,64 @@ fn spawn_accept_loop(
     shutting_down: Arc<AtomicBool>,
     on_ui_event: Arc<dyn Fn(UiToDaemon) + Send + Sync>,
 ) {
-    let _ = thread::Builder::new()
-        .name("spaceman-ui-ipc".into())
-        .spawn(move || {
-            for incoming in listener.incoming() {
-                if shutting_down.load(Ordering::Acquire) {
-                    break;
-                }
-                let Ok(stream) = incoming else {
-                    continue;
-                };
-                let Ok(mut writer) = stream.try_clone() else {
-                    continue;
-                };
-                let (initial_snapshot, pending): (Option<UiAgentSnapshot>, Vec<DaemonToUi>) = {
-                    let Ok(mut guard) = state.lock() else {
-                        continue;
-                    };
-                    let snapshot = guard.latest_snapshot.clone();
-                    let pending = guard.pending.drain(..).collect();
-                    guard.writer = stream.try_clone().ok();
-                    (snapshot, pending)
-                };
-                if let Some(snapshot) = initial_snapshot {
-                    let seed = DaemonToUi::News(UiNews {
-                        snapshot: Some(snapshot),
-                        ..UiNews::default()
-                    });
-                    if write_frame(&mut writer, &seed).is_err() {
-                        continue;
-                    }
-                }
-                for msg in pending {
-                    if write_frame(&mut writer, &msg).is_err() {
+    drop(
+        thread::Builder::new()
+            .name("spaceman-ui-ipc".into())
+            .spawn(move || {
+                for incoming in listener.incoming() {
+                    if shutting_down.load(Ordering::Acquire) {
                         break;
                     }
+                    let Ok(stream) = incoming else {
+                        continue;
+                    };
+                    let Ok(mut writer) = stream.try_clone() else {
+                        continue;
+                    };
+                    let (initial_snapshot, pending): (Option<UiAgentSnapshot>, Vec<DaemonToUi>) = {
+                        let Ok(mut guard) = state.lock() else {
+                            continue;
+                        };
+                        let snapshot = guard.latest_snapshot.clone();
+                        let pending = guard.pending.drain(..).collect();
+                        guard.writer = stream.try_clone().ok();
+                        (snapshot, pending)
+                    };
+                    if let Some(snapshot) = initial_snapshot {
+                        let seed = DaemonToUi::News(Box::new(UiNews {
+                            snapshot: Some(snapshot),
+                            ..UiNews::default()
+                        }));
+                        if write_frame(&mut writer, &seed).is_err() {
+                            continue;
+                        }
+                    }
+                    for msg in pending {
+                        if write_frame(&mut writer, &msg).is_err() {
+                            break;
+                        }
+                    }
+                    let state_for_reader = Arc::clone(&state);
+                    let on_event = Arc::clone(&on_ui_event);
+                    drop(
+                        thread::Builder::new()
+                            .name("spaceman-ui-reader".into())
+                            .spawn(move || {
+                                let mut reader = BufReader::new(stream);
+                                while let Ok(Some(msg)) = read_frame::<_, UiToDaemon>(&mut reader) {
+                                    on_event(msg);
+                                }
+                                let exited = state_for_reader.lock().ok().and_then(|mut guard| {
+                                    guard.writer = None;
+                                    guard.child.take()
+                                });
+                                if let Some(mut active) = exited {
+                                    drop(active._parent_pipe);
+                                    drop(active.child.wait());
+                                }
+                            }),
+                    );
                 }
-                let state_for_reader = Arc::clone(&state);
-                let on_event = Arc::clone(&on_ui_event);
-                let _ = thread::Builder::new()
-                    .name("spaceman-ui-reader".into())
-                    .spawn(move || {
-                        let mut reader = BufReader::new(stream);
-                        while let Ok(Some(msg)) = read_frame::<_, UiToDaemon>(&mut reader) {
-                            on_event(msg);
-                        }
-                        if let Ok(mut guard) = state_for_reader.lock() {
-                            guard.writer = None;
-                            let _ = guard.child_alive();
-                        }
-                    });
-            }
-        });
+            }),
+    );
 }

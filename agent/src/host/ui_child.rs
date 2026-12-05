@@ -62,7 +62,7 @@ pub(super) fn send_ui_event(event: UiToDaemon) {
             && let Some(writer) = guard.as_ref()
             && let Ok(mut stream) = writer.lock()
         {
-            let _ = write_frame(&mut *stream, &event);
+            drop(write_frame(&mut *stream, &event));
         }
     });
 }
@@ -190,7 +190,7 @@ pub fn run(socket_path: &str) -> Result<(), String> {
     let writer_for_bridge = Arc::clone(&writer);
     let bridge = UiBridge::detached(Arc::new(move |action| {
         if let Ok(mut stream) = writer_for_bridge.lock() {
-            let _ = write_frame(&mut *stream, &UiToDaemon::Action(action));
+            drop(write_frame(&mut *stream, &UiToDaemon::Action(action)));
         }
     }));
 
@@ -236,80 +236,85 @@ pub fn run(socket_path: &str) -> Result<(), String> {
 }
 
 fn spawn_parent_death_watcher(window: rune::AppHandle<Ui>) {
-    let _ = thread::Builder::new()
-        .name("spaceman-ui-parent-watch".into())
-        .spawn(move || {
-            let mut stdin = std::io::stdin().lock();
-            let mut buf = [0u8; 16];
-            loop {
-                match stdin.read(&mut buf) {
-                    Ok(0) | Err(_) => {
-                        window.quit();
-                        break;
+    drop(
+        thread::Builder::new()
+            .name("spaceman-ui-parent-watch".into())
+            .spawn(move || {
+                let mut stdin = std::io::stdin().lock();
+                let mut buf = [0u8; 16];
+                loop {
+                    match stdin.read(&mut buf) {
+                        Ok(0) | Err(_) => {
+                            window.quit();
+                            break;
+                        }
+                        Ok(_) => {}
                     }
-                    Ok(_) => {}
                 }
-            }
-        });
+            }),
+    );
 }
 
 fn spawn_daemon_reader(stream: UnixStream, bridge: UiBridge, window: rune::AppHandle<Ui>) {
-    let _ = thread::Builder::new()
-        .name("spaceman-ui-daemon-reader".into())
-        .spawn(move || {
-            let mut reader = BufReader::new(stream);
-            while let Ok(Some(msg)) = read_frame::<_, DaemonToUi>(&mut reader) {
-                match msg {
-                    DaemonToUi::News(news) => {
-                        let wakes_overlay = news.requires_ui_launch();
-                        bridge.push_news(news);
-                        if wakes_overlay {
-                            window.update_if(|_, _| {
-                                note_overlay_activity();
+    drop(
+        thread::Builder::new()
+            .name("spaceman-ui-daemon-reader".into())
+            .spawn(move || {
+                let mut reader = BufReader::new(stream);
+                while let Ok(Some(msg)) = read_frame::<_, DaemonToUi>(&mut reader) {
+                    match msg {
+                        DaemonToUi::News(news) => {
+                            let news = *news;
+                            let wakes_overlay = news.requires_ui_launch();
+                            bridge.push_news(news);
+                            if wakes_overlay {
+                                window.update_if(|_, _| {
+                                    note_overlay_activity();
+                                    false
+                                });
+                            }
+                        }
+                        DaemonToUi::OpenSettings => {
+                            let win = window.clone();
+                            window.update_if(move |_, _| {
+                                super::bring_window_forward(&win);
                                 false
                             });
                         }
-                    }
-                    DaemonToUi::OpenSettings => {
-                        let win = window.clone();
-                        window.update_if(move |_, _| {
-                            super::bring_window_forward(&win);
-                            false
-                        });
-                    }
-                    DaemonToUi::OpenTarget(target) => {
-                        let win = window.clone();
-                        window.update_if(move |ui, tx| {
-                            tx.instant();
-                            ui.open_target(target);
-                            super::bring_window_forward(&win);
-                            true
-                        });
-                    }
-                    DaemonToUi::OpenSetup => {
-                        let win = window.clone();
-                        window.update_if(move |ui, _| {
-                            ui.start_tour();
-                            super::bring_window_forward(&win);
-                            true
-                        });
-                    }
-                    DaemonToUi::OpenArrange => {
-                        let win = window.clone();
-                        window.update_if(move |ui, _| {
-                            ui.open_arrange_preview();
-                            super::bring_window_forward(&win);
-                            true
-                        });
-                    }
-                    DaemonToUi::Quit => {
-                        window.quit();
-                        return;
+                        DaemonToUi::OpenTarget(target) => {
+                            let win = window.clone();
+                            window.update_if(move |ui, tx| {
+                                tx.instant();
+                                ui.open_target(target);
+                                super::bring_window_forward(&win);
+                                true
+                            });
+                        }
+                        DaemonToUi::OpenSetup => {
+                            let win = window.clone();
+                            window.update_if(move |ui, _| {
+                                ui.start_tour();
+                                super::bring_window_forward(&win);
+                                true
+                            });
+                        }
+                        DaemonToUi::OpenArrange => {
+                            let win = window.clone();
+                            window.update_if(move |ui, _| {
+                                ui.open_arrange_preview();
+                                super::bring_window_forward(&win);
+                                true
+                            });
+                        }
+                        DaemonToUi::Quit => {
+                            window.quit();
+                            return;
+                        }
                     }
                 }
-            }
-            window.quit();
-        });
+                window.quit();
+            }),
+    );
 }
 
 fn install_idle_timer(window: rune::AppHandle<Ui>) {

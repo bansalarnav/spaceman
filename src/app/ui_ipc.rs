@@ -31,7 +31,7 @@ const MAX_FRAME_BYTES: usize = 4 * 1024 * 1024;
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
 pub enum DaemonToUi {
     /// Batched UI state / overlay update (`UiBridge::take_news`).
-    News(UiNews),
+    News(Box<UiNews>),
     /// Open or focus the Settings window.
     OpenSettings,
     /// Open Settings navigated to a resolved `spaceman://` deep-link target.
@@ -72,12 +72,12 @@ pub fn bind_socket(path: &Path) -> Result<UnixListener, String> {
             .map_err(|error| format!("could not create UI socket dir: {error}"))?;
     }
     if path.exists() {
-        let _ = fs::remove_file(path);
+        drop(fs::remove_file(path));
     }
     let listener = UnixListener::bind(path)
         .map_err(|error| format!("could not bind UI socket {}: {error}", path.display()))?;
     fs::set_permissions(path, fs::Permissions::from_mode(0o600)).map_err(|error| {
-        let _ = fs::remove_file(path);
+        drop(fs::remove_file(path));
         format!("could not restrict UI socket permissions: {error}")
     })?;
     Ok(listener)
@@ -137,10 +137,10 @@ mod tests {
     fn round_trips_daemon_and_ui_frames() {
         let mut wire = Vec::new();
         let sent_a = DaemonToUi::OpenSettings;
-        let sent_b = DaemonToUi::News(UiNews {
+        let sent_b = DaemonToUi::News(Box::new(UiNews {
             toast: Some(UiHudToast::paused("Paused")),
             ..UiNews::default()
-        });
+        }));
         write_frame(&mut wire, &sent_a).unwrap();
         write_frame(&mut wire, &sent_b).unwrap();
 
