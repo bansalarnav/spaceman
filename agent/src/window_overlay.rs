@@ -384,7 +384,7 @@ struct Panel {
 
 struct Panels {
     panels: Vec<Panel>,
-    apps: apps::Catalog,
+    apps: apps::SharedCatalog,
     shared: Arc<Mutex<Shared>>,
 }
 
@@ -393,7 +393,11 @@ pub struct WindowOverlayDriver {
     panels: Arc<Mutex<Panels>>,
 }
 
-pub fn install<S: 'static>(app: &mut rune::App<S>, send: &CommandSink) -> WindowOverlayDriver {
+pub fn install<S: 'static>(
+    app: &mut rune::App<S>,
+    apps: apps::SharedCatalog,
+    send: &CommandSink,
+) -> WindowOverlayDriver {
     let shared = Arc::new(Mutex::new(Shared::default()));
     let panels: Vec<Panel> = PANEL_NAMES
         .iter()
@@ -435,7 +439,7 @@ pub fn install<S: 'static>(app: &mut rune::App<S>, send: &CommandSink) -> Window
     WindowOverlayDriver {
         panels: Arc::new(Mutex::new(Panels {
             panels,
-            apps: apps::Catalog::default(),
+            apps,
             shared,
         })),
     }
@@ -527,14 +531,16 @@ impl Panels {
                     state.hover.keep(&row.windows);
                     state.display = Some(row);
                     state.share_pointer();
-                    state.icons.extend(icons);
-                    state.names.extend(names);
+                    state.icons = icons;
+                    state.names = names;
                     state.reduce_motion = reduce_motion;
                 }),
                 None if was.is_some() => panel.handle.update(move |state, _| {
                     // The card and the dim leave as the panel fades.
                     state.display = None;
                     state.hover = Hover::default();
+                    state.icons.clear();
+                    state.names.clear();
                     state.share_pointer();
                     handle.fade_out(LEAVE_FADE);
                 }),

@@ -159,21 +159,22 @@ impl SwitcherOverlay {
 
 struct DriverInner {
     handle: OverlayHandle<SwitcherOverlay>,
-    apps: apps::Catalog,
+    apps: apps::SharedCatalog,
     display: Option<String>,
 }
 
-/// Main-thread handle to the prewarmed Desk Switcher overlay panel.
+/// Main-thread handle to the Desk Switcher overlay panel.
 #[derive(Clone)]
 pub struct SwitcherDriver {
     inner: Arc<Mutex<DriverInner>>,
     open: Arc<AtomicBool>,
 }
 
-/// Installs the single prewarmed `KeyPolicy::None` Desk Switcher panel on `app`.
+/// Installs the `KeyPolicy::None` Desk Switcher panel on `app`, releasing its GPU surface
+/// whenever hidden so the large Retina swapchain is not held resident while idle.
 pub fn install<S: 'static>(
     app: &mut rune::App<S>,
-    prewarm: bool,
+    apps: apps::SharedCatalog,
     send: &CommandSink,
 ) -> SwitcherDriver {
     let spec = OverlaySpec {
@@ -190,7 +191,7 @@ pub fn install<S: 'static>(
         input: OverlayInput::Regions,
         keys: KeyPolicy::None,
         level: OverlayLevel::AboveStatus,
-        prewarm,
+        prewarm: false,
         ..Default::default()
     })
     // Blend in sRGB, as Core Animation does, so the frost over Liquid Glass reads as a CALayer's.
@@ -199,6 +200,7 @@ pub fn install<S: 'static>(
     // which desks would silently fall back to flat fills.
     .max_native_materials(MAX_GLASS)
     .animate_reveal()
+    .release_gpu_when_hidden()
     .poll(overlay_poll);
 
     let handle = app.overlay(spec, SwitcherOverlay::new(Arc::clone(send)));
@@ -210,7 +212,7 @@ pub fn install<S: 'static>(
     SwitcherDriver {
         inner: Arc::new(Mutex::new(DriverInner {
             handle,
-            apps: apps::Catalog::default(),
+            apps,
             display: None,
         })),
         open: Arc::new(AtomicBool::new(false)),
@@ -267,8 +269,8 @@ impl SwitcherDriver {
             }
             let opening = !overlay.shown;
             overlay.state = state;
-            overlay.icons.extend(icons);
-            overlay.names.extend(names);
+            overlay.icons = icons;
+            overlay.names = names;
             overlay.reduce_motion = reduce_motion;
             // Keyboard/session state updates take precedence over stale pointer hover.
             if overlay.hovered != overlay.state.selected {

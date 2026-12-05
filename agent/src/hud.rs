@@ -243,7 +243,7 @@ struct Panel {
 
 struct Panels {
     panels: Vec<Panel>,
-    apps: apps::Catalog,
+    apps: apps::SharedCatalog,
 }
 
 #[derive(Clone)]
@@ -256,6 +256,7 @@ pub fn install<S: 'static>(
     enabled: bool,
     style: HudStyle,
     position: HudPosition,
+    apps: apps::SharedCatalog,
     sink: Arc<dyn HudSink>,
 ) -> HudDriver {
     let panels: Vec<Panel> = PANEL_NAMES
@@ -279,6 +280,7 @@ pub fn install<S: 'static>(
             })
             // Showing must not settle the view: the capsule enters from the pose it left in.
             .animate_reveal()
+            .release_gpu_when_hidden()
             .poll(overlay_poll);
             let handle = app.overlay(
                 spec,
@@ -298,10 +300,7 @@ pub fn install<S: 'static>(
         panels.iter().map(|panel| panel.handle.clone()).collect(),
     );
     HudDriver {
-        panels: Arc::new(Mutex::new(Panels {
-            panels,
-            apps: apps::Catalog::default(),
-        })),
+        panels: Arc::new(Mutex::new(Panels { panels, apps })),
     }
 }
 
@@ -364,8 +363,8 @@ impl HudDriver {
                     }
                     HudTransition::Update => {}
                 }
-                overlay.icons.extend(icons);
-                overlay.names.extend(names);
+                overlay.icons = icons;
+                overlay.names = names;
                 overlay.reduce_motion = reduce_motion;
                 overlay.schedule_wake(now_ms, tx);
                 true
@@ -424,8 +423,8 @@ impl HudDriver {
                         }
                         HudTransition::Update => {}
                     }
-                    overlay.icons.extend(icons);
-                    overlay.names.extend(names);
+                    overlay.icons = icons;
+                    overlay.names = names;
                     overlay.reduce_motion = reduce_motion;
                     overlay.schedule_wake(now_ms, tx);
                     true
@@ -524,6 +523,8 @@ impl HudDriver {
             }
             overlay.flow.dismiss();
             overlay.clear_hover();
+            overlay.icons.clear();
+            overlay.names.clear();
             if let Some(handle) = &overlay.handle {
                 handle.hide();
             }
@@ -688,6 +689,8 @@ fn overlay_poll(overlay: &mut HudOverlay, _clock: f64, tx: &mut Tx) -> bool {
     let tick = overlay.flow.tick(now_ms);
     if tick == HudTick::Gone {
         overlay.clear_hover();
+        overlay.icons.clear();
+        overlay.names.clear();
         if let Some(handle) = &overlay.handle {
             handle.hide();
         }

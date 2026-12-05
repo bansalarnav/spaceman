@@ -2,12 +2,17 @@
 
 #![allow(unsafe_code)]
 
-use std::collections::HashMap;
+use std::{
+    collections::HashMap,
+    sync::{Arc, Mutex},
+};
 
 use rune::Pixels;
 
 /// Icons draw at this many pixels square, enough for the largest at 2x.
 const ICON_PX: u32 = 64;
+/// Bound cached 64×64 RGBA icons (~16 KiB each) so long-lived agents stay under ~1 MiB.
+const MAX_CACHED_APPS: usize = 64;
 
 #[derive(Clone)]
 pub struct App {
@@ -19,15 +24,42 @@ pub struct App {
 #[derive(Default)]
 pub struct Catalog {
     apps: HashMap<String, App>,
+    /// Skip OS icon/name lookups (used when classifying Playground scenes at startup).
+    skip_lookup: bool,
 }
 
 impl Catalog {
+    /// A catalog that returns fallback names without touching `NSWorkspace` or rasterizing icons.
+    pub fn without_lookups() -> Self {
+        Self {
+            apps: HashMap::new(),
+            skip_lookup: true,
+        }
+    }
+
+    /// Drops every cached icon pixel buffer and display name.
+    pub fn clear(&mut self) {
+        self.apps.clear();
+        self.apps.shrink_to_fit();
+    }
+
     /// The app with `bundle_id`, looked up once.
     pub fn get(&mut self, bundle_id: &str) -> App {
-        self.apps
-            .entry(bundle_id.to_owned())
-            .or_insert_with(|| lookup(bundle_id))
-            .clone()
+        if let Some(app) = self.apps.get(bundle_id) {
+            return app.clone();
+        }
+        if self.skip_lookup {
+            return App {
+                name: fallback_name(bundle_id),
+                icon: None,
+            };
+        }
+        if self.apps.len() >= MAX_CACHED_APPS {
+            self.apps.clear();
+        }
+        let app = lookup(bundle_id);
+        self.apps.insert(bundle_id.to_owned(), app.clone());
+        app
     }
 
     /// Already looked up, for the view (which can't look anything up).
@@ -57,6 +89,25 @@ impl Catalog {
 
     pub fn insert(&mut self, bundle_id: &str, app: App) {
         self.apps.insert(bundle_id.to_owned(), app);
+    }
+}
+
+/// Shared bounded app-icon catalog used by live overlays so each app's Finder icon is
+/// rasterized at most once across HUD, Desk Switcher, and Window Overlay.
+#[derive(Clone, Default)]
+pub struct SharedCatalog {
+    inner: Arc<Mutex<Catalog>>,
+}
+
+impl SharedCatalog {
+    pub fn icons_and_names<'a>(
+        &self,
+        bundle_ids: impl IntoIterator<Item = &'a String>,
+    ) -> (HashMap<String, Pixels>, HashMap<String, String>) {
+        let Ok(mut catalog) = self.inner.lock() else {
+            return (HashMap::new(), HashMap::new());
+        };
+        catalog.icons_and_names(bundle_ids)
     }
 }
 

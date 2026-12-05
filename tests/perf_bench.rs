@@ -113,7 +113,7 @@ fn benchmark_core_engine_and_workspaces() {
     // 3. Workspaces::workspace_of across 256 windows distributed over workspaces 1..=10
     let mut workspaces = Workspaces::default();
     let mut all_windows = Vec::with_capacity(256);
-    for ws_idx in 0..8 {
+    for ws_idx in 0_i32..8 {
         let ws = WorkspaceId::new((ws_idx + 1) as u8).unwrap();
         let mut obs = build_observation(0, 4, 8);
         // Make PIDs unique per workspace
@@ -124,7 +124,7 @@ fn benchmark_core_engine_and_workspaces() {
                 windows,
             } = app_obs
             {
-                app.id.pid += (ws_idx as i32) * 100;
+                app.id.pid += ws_idx * 100;
                 if let Some(f) = focused {
                     f.app.pid = app.id.pid;
                 }

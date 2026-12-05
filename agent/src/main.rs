@@ -106,6 +106,8 @@ pub struct Ui {
     pub(crate) per_edge: Option<bool>,
     /// Settings › Shortcuts' recorder.
     pub(crate) shortcut_capture: panes::shortcuts::Capture,
+    /// Whether the Settings/Setup window is currently open (avoids icon lookups while windowless).
+    window_open: bool,
     /// Scenes render fixed data and ignore the live agent and file.
     pub(crate) fixture: bool,
 }
@@ -147,6 +149,7 @@ impl Ui {
             spacing_draft: None,
             per_edge: None,
             shortcut_capture: panes::shortcuts::Capture::Idle,
+            window_open: true,
             fixture: false,
         }
     }
@@ -158,9 +161,13 @@ impl Ui {
         initial_tour: Option<onboarding::Step>,
         accessibility: bool,
         initial_target: Option<spaceman::deep_link::OpenTarget>,
+        open_at_launch: bool,
     ) -> Ui {
         let mut ui = Ui::new(doc, Some(bridge));
-        ui.look_up_apps();
+        ui.window_open = open_at_launch;
+        if open_at_launch {
+            ui.look_up_apps();
+        }
         if let Some(step) = initial_tour {
             ui.tour = Some(onboarding::Tour::from_launch(step, accessibility, &mut ui));
         }
@@ -168,6 +175,12 @@ impl Ui {
             ui.open_target(target);
         }
         ui
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(crate) fn on_open(&mut self) {
+        self.window_open = true;
+        self.look_up_apps();
     }
 
     /// Opens the Workspace HUD's Customize sheet. With the HUD off there is nothing to customize.
@@ -443,7 +456,9 @@ impl Ui {
             return;
         }
         self.doc = self.doc.reloaded();
-        self.look_up_apps();
+        if self.window_open {
+            self.look_up_apps();
+        }
         self.sync_hud_from_doc();
         self.leave_hidden_lab_pane();
     }
@@ -614,6 +629,17 @@ fn on_close(ui: &mut Ui, _tx: &mut Tx) {
     // Closing the setup window dismisses the tour. A first-run tour that never reached
     // Arrange & start leaves the windows where they are, paused (`onboarding::finish`).
     onboarding::dismiss(ui);
+    if !ui.fixture {
+        ui.window_open = false;
+        ui.apps.clear();
+        ui.running = Vec::new();
+        ui.default_floats = Vec::new();
+        ui.default_floats_at = None;
+        ui.displays = Vec::new();
+        ui.displays_at = None;
+        #[cfg(target_os = "macos")]
+        host::schedule_memory_trim();
+    }
     if let Some(window) = &ui.window {
         window.set_dock_icon(false);
     }
@@ -683,22 +709,32 @@ pub(crate) fn live_app(
     initial_tour: Option<onboarding::Step>,
     accessibility: bool,
     initial_target: Option<spaceman::deep_link::OpenTarget>,
+    open_at_launch: bool,
 ) -> rune::App<Ui> {
     let doc = Doc::load();
     let initial_hud = doc.hud();
     let initial_style = doc.hud_style();
     let initial_position = doc.hud_position();
-    let initial_command_tab = doc.labs().command_tab;
     let hud_bridge = bridge.clone();
     let mut app = base_app()
-        .init(move || Ui::load_live(doc, bridge, initial_tour, accessibility, initial_target))
+        .init(move || {
+            Ui::load_live(
+                doc,
+                bridge,
+                initial_tour,
+                accessibility,
+                initial_target,
+                open_at_launch,
+            )
+        })
         .on_reopen(on_reopen)
         .on_open_url(deep_link::on_open_url);
+    let overlay_apps = apps::SharedCatalog::default();
     let overlay_bridge = hud_bridge.clone();
     let send: window_overlay::CommandSink = Arc::new(move |command| {
         overlay_bridge.send(UiAction::WindowOverlay(command));
     });
-    let overlay = window_overlay::install(&mut app, &send);
+    let overlay = window_overlay::install(&mut app, overlay_apps.clone(), &send);
     let drag_overlay = drag_overlay::install(&mut app);
     let switcher_bridge = hud_bridge.clone();
     let switcher_send: switcher::CommandSink = Arc::new(move |action| match action {
@@ -712,13 +748,14 @@ pub(crate) fn live_app(
             switcher_bridge.send(UiAction::SwitcherDrop(drop));
         }
     });
-    let switcher_driver = switcher::install(&mut app, initial_command_tab, &switcher_send);
+    let switcher_driver = switcher::install(&mut app, overlay_apps.clone(), &switcher_send);
     let hud_sink = Arc::new(hud::LiveHudSink::new(hud_bridge, app.handle()));
     let hud_driver = hud::install(
         &mut app,
         initial_hud,
         initial_style,
         initial_position,
+        overlay_apps,
         hud_sink,
     );
     app.handle().update_if(move |ui, _| {

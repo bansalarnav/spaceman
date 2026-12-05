@@ -10,6 +10,7 @@ use std::{
     ffi::c_void,
     ptr::{self, NonNull},
     sync::Arc,
+    time::{Duration, Instant},
 };
 
 use block2::RcBlock;
@@ -25,6 +26,17 @@ use objc2_foundation::{NSRunLoop, NSRunLoopCommonModes, NSTimer};
 use spaceman::app::{HostCallbacks, MainThreadAgent, PreparedAgent, TICK_INTERVAL, TickOutcome};
 
 use crate::Ui;
+
+unsafe extern "C" {
+    fn malloc_zone_pressure_relief(zone: *mut c_void, goal: usize) -> usize;
+}
+
+/// How often the main loop asks `libmalloc` to purge empty magazines back to macOS.
+const PERIODIC_TRIM_INTERVAL: Duration = Duration::from_secs(30);
+/// Delay after closing Settings so Rune finishes dropping its GPU device before trimming.
+const CLOSE_TRIM_DELAY: Duration = Duration::from_millis(250);
+/// Timer coalescing tolerance (5 ms on a 25 ms timer) for lower idle energy impact.
+const TIMER_TOLERANCE_SECS: f64 = 0.005;
 
 struct Launch {
     prepared: PreparedAgent,
@@ -132,6 +144,39 @@ thread_local! {
     /// A `[shortcuts]` table Settings just saved, for the next tick to register.
     static SAVED_SHORTCUTS: RefCell<Option<spaceman::shortcuts::Shortcuts>> =
         const { RefCell::new(None) };
+    /// Scheduled one-shot `malloc_zone_pressure_relief` deadline (e.g. right after Settings closes).
+    static MEMORY_TRIM_AT: Cell<Option<Instant>> = const { Cell::new(None) };
+    /// Last periodic `malloc_zone_pressure_relief` timestamp.
+    static LAST_MEMORY_TRIM: Cell<Option<Instant>> = const { Cell::new(None) };
+}
+
+/// Schedules a `malloc_zone_pressure_relief` pass once the current UI/GPU teardown settles.
+pub fn schedule_memory_trim() {
+    MEMORY_TRIM_AT.with(|slot| slot.set(Some(Instant::now() + CLOSE_TRIM_DELAY)));
+}
+
+fn maybe_trim_malloc_zones() {
+    let now = Instant::now();
+    let scheduled_due = MEMORY_TRIM_AT.with(|slot| {
+        if slot.get().is_some_and(|deadline| now >= deadline) {
+            slot.set(None);
+            true
+        } else {
+            false
+        }
+    });
+    let periodic_due = LAST_MEMORY_TRIM.with(|slot| {
+        slot.get()
+            .is_none_or(|last| now.duration_since(last) >= PERIODIC_TRIM_INTERVAL)
+    });
+    if scheduled_due || periodic_due {
+        // SAFETY: Passing NULL trims all default macOS malloc zones with goal=0 (purge as much
+        // unused memory as possible), as documented in `<malloc/malloc.h>`.
+        unsafe {
+            malloc_zone_pressure_relief(ptr::null_mut(), 0);
+        }
+        LAST_MEMORY_TRIM.with(|slot| slot.set(Some(now)));
+    }
 }
 
 /// Holds the global hotkeys off while Settings › Shortcuts records a chord, so pressing one
@@ -163,6 +208,10 @@ pub fn shortcuts_saved(shortcuts: spaceman::shortcuts::Shortcuts) {
 }
 
 pub fn bring_window_forward(window: &rune::AppHandle<Ui>) {
+    window.update_if(|ui, _| {
+        ui.on_open();
+        false
+    });
     window.set_dock_icon(true);
     if let Some(mtm) = MainThreadMarker::new() {
         move_settings_to_active_space(mtm);
@@ -253,9 +302,15 @@ pub fn run() -> Result<(), String> {
     let accessibility = spaceman::macos::accessibility_trusted();
     let initial_tour = crate::onboarding::launch_step(accessibility);
     let open_at_launch = initial_tour.is_some() || !accessibility || initial_target.is_some();
-    let mut app = crate::live_app(bridge, initial_tour, accessibility, initial_target)
-        .args(Vec::new())
-        .accessory();
+    let mut app = crate::live_app(
+        bridge,
+        initial_tour,
+        accessibility,
+        initial_target,
+        open_at_launch,
+    )
+    .args(Vec::new())
+    .accessory();
     app = if open_at_launch {
         app.keep_running()
     } else {
@@ -381,6 +436,7 @@ fn start_main_thread() {
             &block,
         )
     };
+    timer.setTolerance(TIMER_TOLERANCE_SECS);
     // Keep pumping while the status-bar menu tracks pointer input.
     // SAFETY: `mainRunLoop` and `NSRunLoopCommonModes` are valid on the main thread.
     unsafe {
@@ -436,6 +492,9 @@ fn run_pump(fast_only: bool) {
     }
     if FAST_WAKE_DEFERRED.with(|deferred| deferred.replace(false)) {
         signal_fast_wake();
+    }
+    if !fast_only {
+        maybe_trim_malloc_zones();
     }
 }
 

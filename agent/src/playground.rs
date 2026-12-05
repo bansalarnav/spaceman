@@ -49,7 +49,7 @@ pub fn scenes() -> &'static [Scene] {
         let mut grouped: Vec<(usize, Scene)> = base
             .iter()
             .map(|&(name, apply)| {
-                let mut ui = blank_fixture();
+                let mut ui = blank_fixture_for_grouping();
                 apply(&mut ui);
                 let (rank, group) = group(&ui);
                 let path: &'static str = Box::leak(format!("{group}/{name}").into_boxed_str());
@@ -61,6 +61,17 @@ pub fn scenes() -> &'static [Scene] {
         out.extend(grouped.into_iter().map(|(_, scene)| scene));
         out
     })
+}
+
+/// Lightweight fixture used only to classify each scene into its Playground group without
+/// rasterizing ~1,000 Finder icons through AppKit/CoreGraphics at agent launch.
+fn blank_fixture_for_grouping() -> Ui {
+    let mut ui = Ui::new(Doc::parse(include_str!("../fixtures/config.toml")), None);
+    ui.apps = crate::apps::Catalog::without_lookups();
+    ui.frame_remembered = true;
+    ui.card_w = WINDOW.card_w(render_width());
+    reset_fixture(&mut ui, Pane::General);
+    ui
 }
 
 pub(crate) fn blank_fixture() -> Ui {
