@@ -73,6 +73,7 @@ struct EventInvalidation {
     frontmost_changed: AtomicBool,
     /// The AX thread should re-read the running applications now.
     sweep_requested: AtomicBool,
+    reset_retries: AtomicBool,
 }
 
 impl EventInvalidation {
@@ -181,6 +182,18 @@ impl WindowEventMonitor {
     /// Asks the AX thread to re-read the running applications. Launches and
     /// terminations already do this, so callers rarely need to.
     pub fn refresh_applications(&self) {
+        self.invalidation
+            .sweep_requested
+            .store(true, Ordering::Release);
+        self.waker.wake();
+    }
+
+    /// Clears exponential registration backoff and immediately re-registers
+    /// running applications (e.g. right after Accessibility permission is granted).
+    pub fn reset_registration_retries(&self) {
+        self.invalidation
+            .reset_retries
+            .store(true, Ordering::Release);
         self.invalidation
             .sweep_requested
             .store(true, Ordering::Release);
@@ -319,6 +332,9 @@ fn run_event_loop(
                 return false;
             }
             let now = Instant::now();
+            if invalidation.reset_retries.swap(false, Ordering::AcqRel) {
+                subscriptions.retries.clear();
+            }
             if invalidation.sweep_requested.swap(false, Ordering::AcqRel) || now >= next_sweep {
                 let applications = running_application_instances();
                 if subscriptions.sync(applications, &mut register, release, stopped) {

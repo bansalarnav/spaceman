@@ -101,10 +101,14 @@ impl StateWriter {
 
     fn enqueue(&self, path: PathBuf, bytes: Vec<u8>, label: &'static str, owner_only: bool) {
         if !self.threaded {
+            let attempt = {
+                let mut queue = self.shared.lock();
+                queue.attempts += 1;
+                queue.attempts
+            };
+            let ok = write(&path, &bytes, label, owner_only);
             let mut queue = self.shared.lock();
-            queue.attempts += 1;
-            let attempt = queue.attempts;
-            if write(&path, &bytes, label, owner_only) {
+            if ok {
                 queue.failed.remove(&path);
             } else {
                 queue.failed.insert(

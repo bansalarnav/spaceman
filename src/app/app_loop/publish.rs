@@ -89,6 +89,7 @@ impl MainThreadAgent {
         status_item::set_accessibility(trusted);
         if trusted && !was_trusted {
             clear_accessibility_required_error(&mut self.last_error);
+            self.events.reset_registration_retries();
             let guide_was_active = permission_guide::active();
             permission_guide::close();
             if self.accessibility_requested || guide_was_active {

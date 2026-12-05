@@ -571,6 +571,7 @@ pub struct PreparedAgent {
     controls: Receiver<ControlRequest>,
     control_server: control::Server,
     bridge: UiBridge,
+    worker_wake: Arc<std::sync::OnceLock<HotkeyWake>>,
 }
 
 pub fn prepare() -> Result<(PreparedAgent, UiBridge), String> {
@@ -636,11 +637,13 @@ pub fn prepare() -> Result<(PreparedAgent, UiBridge), String> {
     })
     .map_err(|error| format!("failed to install app signal handler: {error}"))?;
     let cancelled = Arc::new(AtomicBool::new(false));
+    let worker_wake = Arc::new(std::sync::OnceLock::new());
     let bridge = UiBridge::new(actions_sender.clone());
     spawn_worker(
         worker_commands,
         worker_results,
         Arc::clone(&cancelled),
+        Arc::clone(&worker_wake),
         scope,
         parked,
         config,
@@ -671,6 +674,7 @@ pub fn prepare() -> Result<(PreparedAgent, UiBridge), String> {
             controls,
             control_server,
             bridge: bridge.clone(),
+            worker_wake,
         },
         bridge,
     ))
@@ -720,6 +724,7 @@ impl PreparedAgent {
         status_item::set_accessibility(trusted);
         let events = macos::WindowEventMonitor::new();
         let hotkey_wake = Arc::clone(&callbacks.wake_main_loop);
+        drop(self.worker_wake.set(Arc::clone(&hotkey_wake)));
         let mut agent = MainThreadAgent::new(
             AppLoopInit {
                 actions: self.actions,

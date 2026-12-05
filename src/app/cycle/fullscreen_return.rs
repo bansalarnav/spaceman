@@ -63,7 +63,7 @@ impl<B: WorkspaceBackend> WorkspaceRuntime<B> {
         scoped_observation: &crate::NativeObservation,
         settings: &Settings,
         non_tab_windows: HashSet<crate::PhysicalWindowId>,
-    ) -> Result<crate::Reconciliation, String> {
+    ) -> Result<Vec<crate::Decision>, String> {
         let recalled_tiles: HashMap<crate::PhysicalWindowId, RememberedTile> = scoped_observation
             .applications
             .iter()
@@ -97,9 +97,10 @@ impl<B: WorkspaceBackend> WorkspaceRuntime<B> {
         let engine = self.workspaces.engine_mut(workspace);
         engine.set_non_tab_windows(non_tab_windows);
         engine.set_recalled_tiles(recalled_tiles, known_bundles);
-        engine
-            .accept(ticket, scoped_observation, settings)
-            .map_err(|error| format!("stale workspace cycle: {error:?}"))
+        let (_, decisions) = engine
+            .accept_parts(ticket, scoped_observation, settings)
+            .map_err(|error| format!("stale workspace cycle: {error:?}"))?;
+        Ok(decisions)
     }
 
     /// Where `window`, joining `workspace` in this cycle, should be tiled: its

@@ -505,7 +505,6 @@ impl<B: WorkspaceBackend> WorkspaceRuntime<B> {
                 settings,
                 non_tab_windows.clone(),
             )?
-            .decisions
         } else {
             Vec::new()
         };

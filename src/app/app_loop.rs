@@ -396,15 +396,21 @@ impl MainThreadAgent {
                     let now = Instant::now();
                     if matches!(&result, Err(error) if is_cancelled_error(error)) {
                         self.cancelled_retry_until = Some(now + CANCELLED_CYCLE_RETRY);
-                    }
-                    let cancelled_retry = cancelled_cycle_recheck(now, self.cancelled_retry_until);
-                    if cancelled_retry.is_none() {
+                        let cancelled_retry =
+                            cancelled_cycle_recheck(now, self.cancelled_retry_until);
+                        if cancelled_retry.is_none() {
+                            self.cancelled_retry_until = None;
+                        }
+                        self.observation_recheck = [self.observation_recheck, cancelled_retry]
+                            .into_iter()
+                            .flatten()
+                            .min();
+                    } else if result.is_ok() {
+                        // A completed cycle supersedes any pending retry window
+                        // from an earlier preemption, preventing a burst of
+                        // redundant 40 ms AX observation cycles.
                         self.cancelled_retry_until = None;
                     }
-                    self.observation_recheck = [self.observation_recheck, cancelled_retry]
-                        .into_iter()
-                        .flatten()
-                        .min();
                     let live_drag = self.gesture_tracker.has_drop_preview() && macos::mouse_down();
                     if let Ok(status) = &result {
                         self.space_hold_until = status.space_hold_until;

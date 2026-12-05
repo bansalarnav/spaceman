@@ -14,6 +14,7 @@ pub use disposition::{DispositionPatch, Management};
 use labs::RawLabs;
 pub use labs::{LabFeature, LabsConfig};
 use paths::parse_path;
+#[cfg(target_os = "macos")]
 pub(crate) use paths::seed_first_run_config;
 #[cfg(test)]
 pub(crate) use paths::{FIRST_RUN_STATE_MARKERS, seed_first_run_config_at};

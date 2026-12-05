@@ -32,24 +32,39 @@ impl ReconciliationEvidence {
     /// Remember an accepted cycle's targets and the frames it observed for
     /// the slots still bound afterwards.
     pub fn record(&mut self, observation: &NativeObservation, result: &Reconciliation) {
-        self.previous_placements = result
-            .placements
-            .iter()
-            .map(|placement| (placement.slot, placement.frame))
-            .collect();
-        let slots = &result.model.workspace.slots;
+        self.record_parts(
+            observation,
+            &result.model.workspace.slots,
+            &result.placements,
+        );
+    }
+
+    pub(crate) fn record_parts(
+        &mut self,
+        observation: &NativeObservation,
+        slots: &[Slot],
+        placements: &[Placement],
+    ) {
+        self.previous_placements.clear();
+        self.previous_placements.extend(
+            placements
+                .iter()
+                .map(|placement| (placement.slot, placement.frame)),
+        );
+        let valid_slots: HashSet<SlotId> = slots.iter().map(|slot| slot.id).collect();
         self.previous_frames
-            .retain(|id, _| slots.iter().any(|slot| slot.id == *id));
+            .retain(|id, _| valid_slots.contains(id));
+        let bound_to_slot: HashMap<&PhysicalWindowId, SlotId> = slots
+            .iter()
+            .filter_map(|slot| Some((slot.bound_window()?, slot.id)))
+            .collect();
         for app in &observation.applications {
             let AppObservation::Complete { windows, .. } = app else {
                 continue;
             };
             for window in windows {
-                if let Some(slot) = slots
-                    .iter()
-                    .find(|slot| slot.bound_window() == Some(&window.id))
-                {
-                    self.previous_frames.insert(slot.id, window.frame);
+                if let Some(&slot_id) = bound_to_slot.get(&window.id) {
+                    self.previous_frames.insert(slot_id, window.frame);
                 }
             }
         }
@@ -169,30 +184,47 @@ pub fn reconcile(
     evidence: &ReconciliationEvidence,
     settings: &Settings,
 ) -> Reconciliation {
+    let mut next = model.clone();
+    let decisions = reconcile_in_place(&mut next, observation, evidence, settings);
+    let placements = flat_placements(settings, &next.workspace.slots);
+    Reconciliation {
+        model: next,
+        placements,
+        decisions,
+    }
+}
+
+pub(crate) fn reconcile_in_place(
+    next: &mut Model,
+    observation: &NativeObservation,
+    evidence: &ReconciliationEvidence,
+    settings: &Settings,
+) -> Vec<Decision> {
     if observation.mouse_down {
-        let mut model = model.clone();
-        reset_settling(&mut model, observation.cycle, None);
-        return Reconciliation {
-            placements: flat_placements(settings, &model.workspace.slots),
-            model,
-            decisions: vec![Decision::MouseDownDeferred],
-        };
+        reset_settling(next, observation.cycle, None);
+        return vec![Decision::MouseDownDeferred];
     }
 
-    let mut next = model.clone();
     let mut decisions = Vec::new();
+    let mut has_unresolved = next
+        .workspace
+        .slots
+        .iter()
+        .any(|slot| matches!(slot.binding, BindingState::Unresolved { .. }));
 
     for app_observation in &observation.applications {
         match app_observation {
             AppObservation::Unavailable { app, error } => {
-                reset_settling(&mut next, observation.cycle, Some(app));
+                if has_unresolved {
+                    reset_settling(next, observation.cycle, Some(app));
+                }
                 decisions.push(Decision::ObservationUnavailable {
                     app: app.clone(),
                     error: error.clone(),
                 });
             }
             AppObservation::Terminated { app } => {
-                remove_app(&mut next, app, &mut decisions);
+                remove_app(next, app, &mut decisions);
                 next.continuity.remove(app);
                 decisions.push(Decision::ApplicationTerminated { app: app.clone() });
             }
@@ -208,7 +240,8 @@ pub fn reconcile(
                     evidence,
                     settings,
                 };
-                if !reconcile_unresolved(&mut next, &app.id, &context, &mut decisions) {
+                if !has_unresolved || !reconcile_unresolved(next, &app.id, &context, &mut decisions)
+                {
                     let current: HashSet<_> =
                         windows.iter().map(|window| window.id.clone()).collect();
                     let existing: HashSet<_> = next
@@ -221,51 +254,58 @@ pub fn reconcile(
                     let stale: Vec<_> = existing.difference(&current).cloned().collect();
                     let new: Vec<_> = current.difference(&existing).cloned().collect();
 
-                    // Any app's native tab (Finder, Safari, Terminal...) can
-                    // replace its window this way; only Ghostty also settles
-                    // ambiguous evidence before retiring the slot.
-                    let replacement = replacement_candidate(&next, &stale, &new, &context);
+                    if !stale.is_empty() || !new.is_empty() {
+                        // Any app's native tab (Finder, Safari, Terminal...) can
+                        // replace its window this way; only Ghostty also settles
+                        // ambiguous evidence before retiring the slot.
+                        let replacement = replacement_candidate(next, &stale, &new, &context);
 
-                    if replacement {
-                        let previous = &stale[0];
-                        let current = &new[0];
-                        if let Some(slot) = next
-                            .workspace
-                            .slots
-                            .iter_mut()
-                            .find(|slot| slot.bound_window() == Some(previous))
+                        if replacement {
+                            let previous = &stale[0];
+                            let current = &new[0];
+                            if let Some(slot) = next
+                                .workspace
+                                .slots
+                                .iter_mut()
+                                .find(|slot| slot.bound_window() == Some(previous))
+                            {
+                                slot.binding = BindingState::Bound(current.clone());
+                                decisions.push(Decision::NativeTabReplaced {
+                                    slot: slot.id,
+                                    previous: previous.clone(),
+                                    current: current.clone(),
+                                });
+                            }
+                        } else if app.bundle_id == "com.mitchellh.ghostty"
+                            && !stale.is_empty()
+                            && !new.is_empty()
                         {
-                            slot.binding = BindingState::Bound(current.clone());
-                            decisions.push(Decision::NativeTabReplaced {
-                                slot: slot.id,
-                                previous: previous.clone(),
-                                current: current.clone(),
+                            for slot in &mut next.workspace.slots {
+                                let Some(previous) = slot
+                                    .bound_window()
+                                    .filter(|window| stale.contains(window))
+                                    .cloned()
+                                else {
+                                    continue;
+                                };
+                                slot.binding = BindingState::Unresolved {
+                                    previous,
+                                    candidates: new.clone(),
+                                    since: observation.cycle,
+                                };
+                            }
+                            has_unresolved = true;
+                            decisions.push(Decision::NativeTabAmbiguous {
+                                app: app.id.clone(),
                             });
+                        } else {
+                            if !stale.is_empty() {
+                                remove_windows(next, &stale, &mut decisions);
+                            }
+                            if !new.is_empty() {
+                                insert_windows(next, &new, &mut decisions);
+                            }
                         }
-                    } else if app.bundle_id == "com.mitchellh.ghostty"
-                        && !stale.is_empty()
-                        && !new.is_empty()
-                    {
-                        for slot in &mut next.workspace.slots {
-                            let Some(previous) = slot
-                                .bound_window()
-                                .filter(|window| stale.contains(window))
-                                .cloned()
-                            else {
-                                continue;
-                            };
-                            slot.binding = BindingState::Unresolved {
-                                previous,
-                                candidates: new.clone(),
-                                since: observation.cycle,
-                            };
-                        }
-                        decisions.push(Decision::NativeTabAmbiguous {
-                            app: app.id.clone(),
-                        });
-                    } else {
-                        remove_windows(&mut next, &stale, &mut decisions);
-                        insert_windows(&mut next, &new, &mut decisions);
                     }
                 }
 
@@ -282,12 +322,7 @@ pub fn reconcile(
         }
     }
 
-    let placements = flat_placements(settings, &next.workspace.slots);
-    Reconciliation {
-        model: next,
-        placements,
-        decisions,
-    }
+    decisions
 }
 
 struct AppReconcileContext<'a> {

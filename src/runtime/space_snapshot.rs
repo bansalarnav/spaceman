@@ -83,6 +83,8 @@ impl Engine {
         }
         self.pending = None;
         self.evidence.non_tab_windows.clear();
+        self.recalled_tiles.clear();
+        self.known_bundles.clear();
 
         let restored_windows: std::collections::HashSet<_> =
             snapshot.slots.iter().map(|(_, window)| window).collect();
@@ -153,24 +155,26 @@ impl Engine {
             continuity,
             next_slot_id,
         };
+        self.rebuild_index();
         self.layout = snapshot.layout;
         self.fit = None;
         self.insertion_focus = snapshot
             .insertion_focus
-            .filter(|&id| self.model.slot(id).is_some());
+            .filter(|id| self.index.slot_to_idx.contains_key(id));
         self.focus_order = snapshot.focus_order;
         self.prune_focus_order();
         debug_assert!(self.model.validate().is_ok());
         debug_assert!(self.layout.validate(&self.model.workspace.slots).is_ok());
 
-        let placements = placements_for(self.display_layout(), &self.model, settings);
-        let result = Reconciliation {
+        let placements =
+            placements_for_indexed(self.display_layout(), &self.model, &self.index, settings);
+        self.evidence.previous_frames.clear();
+        self.evidence
+            .record_parts(observation, &self.model.workspace.slots, &placements);
+        Ok(Reconciliation {
             model: self.model.clone(),
             placements,
             decisions,
-        };
-        self.evidence.previous_frames.clear();
-        self.evidence.record(observation, &result);
-        Ok(result)
+        })
     }
 }

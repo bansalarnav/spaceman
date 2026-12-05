@@ -550,7 +550,7 @@ impl<B: WorkspaceBackend> WorkspaceRuntime<B> {
             crate::PhysicalWindowId,
             crate::window_memory::RememberedTile,
         > = HashMap::new();
-        for workspace in WorkspaceId::all_slots() {
+        for workspace in self.workspaces.allocated_workspaces() {
             let engine = self.workspaces.engine(workspace);
             let slots = &engine.model().workspace.slots;
             if slots.len() < 2 {
@@ -563,11 +563,15 @@ impl<B: WorkspaceBackend> WorkspaceRuntime<B> {
                     is_rememberable_bundle_id(bundle).then_some((slot.id, bundle))
                 })
                 .collect();
+            if slot_bundles.is_empty() {
+                continue;
+            }
+            let mut remembered = engine.layout().remember_all_tiles(&slot_bundles);
             for slot in slots {
                 let Some(window) = slot.bound_window() else {
                     continue;
                 };
-                if let Some(tile) = engine.layout().remember_tile(slot.id, &slot_bundles) {
+                if let Some(tile) = remembered.remove(&slot.id) {
                     tile_placements.insert(window.clone(), tile);
                 }
             }

@@ -152,6 +152,9 @@ impl LayoutTree {
         recalled: &HashMap<SlotId, &crate::window_memory::RememberedTile>,
         slot_bundles: &HashMap<SlotId, &str>,
     ) -> bool {
+        if self.matches_slots_exact(slots) {
+            return false;
+        }
         let retained = slots.iter().map(|slot| slot.id).collect::<HashSet<_>>();
         let existing = self.slots().into_iter().collect::<HashSet<_>>();
         if existing == retained && existing.len() == slots.len() {
@@ -220,6 +223,40 @@ impl LayoutTree {
         true
     }
 
+    /// Zero-allocation fast path checking whether the tree contains the exact
+    /// same `SlotId`s as `slots` in leaf order (the common steady-state case).
+    fn matches_slots_exact(&self, slots: &[crate::Slot]) -> bool {
+        fn check(node: &Node, slots: &[crate::Slot], cursor: &mut usize) -> bool {
+            match node {
+                Node::Leaf(slot) => {
+                    let Some(expected) = slots.get(*cursor) else {
+                        return false;
+                    };
+                    if expected.id != *slot {
+                        return false;
+                    }
+                    *cursor += 1;
+                    true
+                }
+                Node::Split { children, .. } => children
+                    .iter()
+                    .all(|child| check(&child.node, slots, cursor)),
+            }
+        }
+        let mut cursor = 0;
+        check(&self.root, slots, &mut cursor) && cursor == slots.len()
+    }
+
+    pub(crate) fn placements_with_capacity(
+        &self,
+        output: Rect,
+        capacity: usize,
+    ) -> Vec<(SlotId, Rect)> {
+        let mut placements = Vec::with_capacity(capacity);
+        place(&self.root, output, &mut placements);
+        placements
+    }
+
     pub(crate) fn slots(&self) -> Vec<SlotId> {
         let mut slots = Vec::new();
         collect_slots(&self.root, &mut slots);
@@ -241,6 +278,13 @@ impl LayoutTree {
 
     pub(crate) fn weight(&self, slot: SlotId) -> Option<u32> {
         leaf_weight(&self.root, slot)
+    }
+
+    /// Collects every leaf's weight in a single `O(S)` tree traversal.
+    pub(crate) fn leaf_weights(&self) -> HashMap<SlotId, u32> {
+        let mut weights = HashMap::new();
+        collect_leaf_weights(&self.root, &mut weights);
+        weights
     }
 
     pub(crate) fn placements(&self, output: Rect) -> Vec<(SlotId, Rect)> {
@@ -399,7 +443,7 @@ fn tile_frame(node: &Node, target: SlotId, frame: Rect) -> Option<Rect> {
         Node::Split { axis, children, .. } => {
             for (child, child_frame) in children
                 .iter()
-                .zip(partition_children(frame, *axis, children))
+                .zip(partition_children_iter(frame, *axis, children))
             {
                 if let Some(found) = tile_frame(&child.node, target, child_frame) {
                     return Some(found);
@@ -607,13 +651,27 @@ fn leaf_weight(node: &Node, slot: SlotId) -> Option<u32> {
     None
 }
 
+fn collect_leaf_weights(node: &Node, weights: &mut HashMap<SlotId, u32>) {
+    let Node::Split { children, .. } = node else {
+        return;
+    };
+    for child in children {
+        match &child.node {
+            Node::Leaf(slot) => {
+                weights.insert(*slot, child.weight);
+            }
+            Node::Split { .. } => collect_leaf_weights(&child.node, weights),
+        }
+    }
+}
+
 fn place(node: &Node, frame: Rect, placements: &mut Vec<(SlotId, Rect)>) {
     match node {
         Node::Leaf(slot) => placements.push((*slot, frame)),
         Node::Split { axis, children, .. } => {
             for (child, child_frame) in children
                 .iter()
-                .zip(partition_children(frame, *axis, children))
+                .zip(partition_children_iter(frame, *axis, children))
             {
                 place(&child.node, child_frame, placements);
             }
@@ -621,23 +679,26 @@ fn place(node: &Node, frame: Rect, placements: &mut Vec<(SlotId, Rect)>) {
     }
 }
 
-fn partition_children(frame: Rect, axis: Axis, children: &[Child]) -> Vec<Rect> {
+fn partition_children_iter(
+    frame: Rect,
+    axis: Axis,
+    children: &[Child],
+) -> impl Iterator<Item = Rect> + '_ {
     let total = children
         .iter()
         .map(|child| u64::from(child.weight))
         .sum::<u64>();
-    if total == 0 {
-        return Vec::new();
-    }
     let length = extent(frame, axis);
-    let mut cursor = 0;
+    let len = children.len();
+    let mut cursor = 0_i32;
     let mut cumulative = 0_u64;
     children
         .iter()
         .enumerate()
-        .map(|(index, child)| {
+        .take(if total == 0 { 0 } else { len })
+        .map(move |(index, child)| {
             cumulative += u64::from(child.weight);
-            let end = if index + 1 == children.len() {
+            let end = if index + 1 == len {
                 length
             } else {
                 (i64::from(length) * cumulative as i64 / total as i64) as i32
@@ -657,7 +718,10 @@ fn partition_children(frame: Rect, axis: Axis, children: &[Child]) -> Vec<Rect> 
             cursor = end;
             result
         })
-        .collect()
+}
+
+fn partition_children(frame: Rect, axis: Axis, children: &[Child]) -> Vec<Rect> {
+    partition_children_iter(frame, axis, children).collect()
 }
 
 const fn extent(frame: Rect, axis: Axis) -> i32 {

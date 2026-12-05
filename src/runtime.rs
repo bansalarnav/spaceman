@@ -1,10 +1,12 @@
 mod edits;
+mod index;
 mod space_snapshot;
+use index::{EngineIndex, placements_for_indexed};
 pub(crate) use space_snapshot::EngineSpaceSnapshot;
 
 use crate::{
     Model, NativeObservation, PhysicalWindowId, Placement, Reconciliation, ReconciliationEvidence,
-    Settings, Slot, config::LayoutMode, layout_tree::LayoutTree, reconcile,
+    Settings, Slot, config::LayoutMode, layout_tree::LayoutTree,
 };
 
 /// Each window's known minimum `(width, height)`, learned from size refusals.
@@ -25,10 +27,12 @@ pub struct StaleCycle {
 #[derive(Clone, Debug, Default)]
 pub struct Engine {
     model: Model,
+    index: EngineIndex,
     layout: LayoutTree,
     // Only the requested layout above is persisted. The fit is shared by
     // placement, navigation and HUD previews until its inputs change.
     fit: Option<DisplayFit>,
+    placements_cache: Option<(Settings, Vec<Placement>)>,
     insertion_focus: Option<crate::SlotId>,
     /// Slots in the order they last had focus, most recent first, kept only in
     /// memory. A native tab keeps its slot, so it keeps its place here.
@@ -59,6 +63,7 @@ struct DisplayFit {
 impl Engine {
     pub fn invalidate(&mut self) {
         self.pending = None;
+        self.placements_cache = None;
         self.revision = self.revision.saturating_add(1);
     }
 
@@ -78,6 +83,24 @@ impl Engine {
         observation: &NativeObservation,
         settings: &Settings,
     ) -> Result<Reconciliation, StaleCycle> {
+        let (placements, decisions) = self.accept_parts(ticket, observation, settings)?;
+        Ok(Reconciliation {
+            model: self.model.clone(),
+            placements,
+            decisions,
+        })
+    }
+
+    /// Like [`Self::accept`], returning only the new placements and decisions
+    /// without cloning the entire [`Model`] for callers that inspect
+    /// [`Self::model`] directly.
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    pub(crate) fn accept_parts(
+        &mut self,
+        ticket: CycleTicket,
+        observation: &NativeObservation,
+        settings: &Settings,
+    ) -> Result<(Vec<Placement>, Vec<crate::Decision>), StaleCycle> {
         if self.pending != Some(ticket) || observation.cycle != ticket.cycle {
             return Err(StaleCycle {
                 ticket,
@@ -86,7 +109,36 @@ impl Engine {
         }
         self.pending = None;
 
-        let mut result = reconcile(&self.model, observation, &self.evidence, settings);
+        if self.try_accept_steady_state(observation) {
+            self.evidence.non_tab_windows.clear();
+            let placements = if let Some((cached_settings, cached)) = &self.placements_cache
+                && cached_settings == settings
+            {
+                cached.clone()
+            } else {
+                let computed = placements_for_indexed(
+                    self.display_layout(),
+                    &self.model,
+                    &self.index,
+                    settings,
+                );
+                self.evidence.previous_placements.clear();
+                self.evidence
+                    .previous_placements
+                    .extend(computed.iter().map(|p| (p.slot, p.frame)));
+                self.placements_cache = Some((settings.clone(), computed.clone()));
+                computed
+            };
+            return Ok((placements, Vec::new()));
+        }
+
+        let decisions = crate::reconcile::reconcile_in_place(
+            &mut self.model,
+            observation,
+            &self.evidence,
+            settings,
+        );
+        self.rebuild_index();
         self.evidence.non_tab_windows.clear();
         let recalled_tiles = std::mem::take(&mut self.recalled_tiles);
         let mut known_bundles = std::mem::take(&mut self.known_bundles);
@@ -103,8 +155,7 @@ impl Engine {
         > = if recalled_tiles.is_empty() {
             std::collections::HashMap::new()
         } else {
-            result
-                .model
+            self.model
                 .workspace
                 .slots
                 .iter()
@@ -118,8 +169,7 @@ impl Engine {
             if slot_recalled.is_empty() {
                 std::collections::HashMap::new()
             } else {
-                result
-                    .model
+                self.model
                     .workspace
                     .slots
                     .iter()
@@ -132,7 +182,7 @@ impl Engine {
         let shown = self.fit.as_ref().and_then(|fit| fit.tree.as_ref());
         if self.layout.sync_shown_with_recalled(
             self.layout.root_axis(),
-            &result.model.workspace.slots,
+            &self.model.workspace.slots,
             self.insertion_focus,
             settings.layout,
             settings.canvas(),
@@ -143,13 +193,132 @@ impl Engine {
             self.fit = None;
             self.insertion_focus = self
                 .insertion_focus
-                .filter(|&id| result.model.slot(id).is_some());
+                .filter(|id| self.index.slot_to_idx.contains_key(id));
         }
-        result.placements = placements_for(self.display_layout(), &result.model, settings);
-        self.evidence.record(observation, &result);
-        self.model = result.model.clone();
+        let placements =
+            placements_for_indexed(self.display_layout(), &self.model, &self.index, settings);
+        self.evidence
+            .record_parts(observation, &self.model.workspace.slots, &placements);
+        self.placements_cache = Some((settings.clone(), placements.clone()));
         self.prune_focus_order();
-        Ok(result)
+        Ok((placements, decisions))
+    }
+
+    fn try_accept_steady_state(&mut self, observation: &NativeObservation) -> bool {
+        if observation.mouse_down
+            || self.index.unresolved_count != 0
+            || !self.recalled_tiles.is_empty()
+        {
+            return false;
+        }
+        let slot_len = self.model.workspace.slots.len();
+        for app_obs in &observation.applications {
+            let crate::AppObservation::Complete { app, windows, .. } = app_obs else {
+                return false;
+            };
+            let expected = self
+                .index
+                .app_bound_counts
+                .get(&app.id)
+                .copied()
+                .unwrap_or(0);
+            if windows.is_empty() && expected == 0 {
+                continue;
+            }
+            let epoch = self.index.next_epoch(slot_len);
+            let mut matched = 0usize;
+            for window in windows {
+                let Some(&idx) = self.index.window_to_idx.get(&window.id) else {
+                    return false;
+                };
+                if self.model.workspace.slots[idx].identity_window().app != app.id {
+                    return false;
+                }
+                if self.index.seen_gen[idx] != epoch {
+                    self.index.seen_gen[idx] = epoch;
+                    matched += 1;
+                }
+            }
+            if matched != expected {
+                return false;
+            }
+        }
+        // All applications matched steady state: update continuity and any
+        // changed observed frames in place without re-hashing unchanged frames.
+        for app_obs in &observation.applications {
+            if let crate::AppObservation::Complete {
+                app,
+                focused,
+                windows,
+            } = app_obs
+            {
+                if let Some(focused) = focused {
+                    if let Some(entry) = self.model.continuity.get_mut(&app.id) {
+                        if entry.previous_focused.as_ref() != Some(focused) {
+                            entry.previous_focused = Some(focused.clone());
+                        }
+                    } else {
+                        self.model.continuity.insert(
+                            app.id.clone(),
+                            crate::model::AppContinuity {
+                                previous_focused: Some(focused.clone()),
+                            },
+                        );
+                    }
+                }
+                for window in windows {
+                    if let Some(&idx) = self.index.window_to_idx.get(&window.id)
+                        && self.index.last_observed_frames[idx] != Some(window.frame)
+                    {
+                        self.index.last_observed_frames[idx] = Some(window.frame);
+                        let slot_id = self.model.workspace.slots[idx].id;
+                        self.evidence.previous_frames.insert(slot_id, window.frame);
+                    }
+                }
+            }
+        }
+        true
+    }
+
+    pub(super) fn rebuild_index(&mut self) {
+        self.index.rebuild(&self.model.workspace.slots);
+        self.placements_cache = None;
+    }
+
+    #[must_use]
+    pub(crate) fn contains_identity_window(&self, window: &PhysicalWindowId) -> bool {
+        if self.index.window_to_idx.contains_key(window) {
+            return true;
+        }
+        self.index.unresolved_count > 0
+            && self
+                .model
+                .workspace
+                .slots
+                .iter()
+                .any(|slot| slot.identity_window() == window)
+    }
+
+    #[must_use]
+    pub(crate) fn contains_app(&self, app: &crate::AppInstanceId) -> bool {
+        self.index.app_bound_counts.contains_key(app)
+            || (self.index.unresolved_count > 0
+                && self
+                    .model
+                    .workspace
+                    .slots
+                    .iter()
+                    .any(|slot| slot.belongs_to(app)))
+    }
+
+    #[must_use]
+    pub(crate) const fn has_unresolved(&self) -> bool {
+        self.index.unresolved_count > 0
+    }
+
+    #[must_use]
+    pub(crate) fn has_slot(&self, slot: crate::SlotId) -> bool {
+        self.index.slot_to_idx.contains_key(&slot)
     }
 
     #[must_use]
@@ -167,13 +336,21 @@ impl Engine {
         self.layout
             .slots()
             .into_iter()
-            .filter_map(|id| self.model.slot(id)?.bound_window().cloned())
+            .filter_map(|id| {
+                let &idx = self.index.slot_to_idx.get(&id)?;
+                self.model.workspace.slots[idx].bound_window().cloned()
+            })
             .collect()
     }
 
     #[must_use]
     pub fn placements(&self, settings: &Settings) -> Vec<Placement> {
-        placements_for(self.display_layout(), &self.model, settings)
+        if let Some((cached_settings, cached)) = &self.placements_cache
+            && cached_settings == settings
+        {
+            return cached.clone();
+        }
+        placements_for_indexed(self.display_layout(), &self.model, &self.index, settings)
     }
 
     /// Whether this workspace's reconciliation would bind the app's focused window to its
@@ -252,6 +429,9 @@ impl Engine {
 
     /// Remember `frame` as where the slot's window was last seen, as a cycle would.
     pub(crate) fn record_observed_frame(&mut self, slot: crate::SlotId, frame: crate::Rect) {
+        if let Some(&idx) = self.index.slot_to_idx.get(&slot) {
+            self.index.last_observed_frames[idx] = Some(frame);
+        }
         self.evidence.previous_frames.insert(slot, frame);
     }
 
@@ -265,6 +445,7 @@ impl Engine {
             return Vec::new();
         }
         let slots = std::mem::take(&mut self.model.workspace.slots);
+        self.rebuild_index();
         self.model.continuity.clear();
         self.evidence.previous_placements.clear();
         self.evidence.previous_frames.clear();
@@ -279,13 +460,12 @@ impl Engine {
         mode: LayoutMode,
         output: crate::Rect,
     ) -> Option<Slot> {
-        let index = self
-            .model
-            .workspace
-            .slots
-            .iter()
-            .position(|slot| slot.bound_window() == Some(window))?;
+        let index = *self.index.window_to_idx.get(window)?;
         let slot = self.model.workspace.slots.remove(index);
+        self.rebuild_index();
+        if !self.contains_app(&window.app) {
+            self.model.continuity.remove(&window.app);
+        }
         self.sync_layout(None, mode, output);
         self.evidence.previous_placements.remove(&slot.id);
         self.evidence.previous_frames.remove(&slot.id);
@@ -309,13 +489,14 @@ impl Engine {
         if self.model.workspace.slots.len() == before {
             return false;
         }
-        let slots = &self.model.workspace.slots;
+        self.rebuild_index();
+        let slot_to_idx = &self.index.slot_to_idx;
         self.evidence
             .previous_placements
-            .retain(|id, _| slots.iter().any(|slot| slot.id == *id));
+            .retain(|id, _| slot_to_idx.contains_key(id));
         self.evidence
             .previous_frames
-            .retain(|id, _| slots.iter().any(|slot| slot.id == *id));
+            .retain(|id, _| slot_to_idx.contains_key(id));
         self.sync_layout(None, mode, output);
         self.invalidate_layout();
         true
@@ -351,13 +532,7 @@ impl Engine {
         recalled: Option<&crate::window_memory::RememberedTile>,
         slot_bundles: &std::collections::HashMap<crate::SlotId, &str>,
     ) {
-        if self
-            .model
-            .workspace
-            .slots
-            .iter()
-            .any(|existing| existing.id == slot.id)
-        {
+        if self.index.slot_to_idx.contains_key(&slot.id) {
             slot.id = crate::SlotId(self.model.next_slot_id);
         }
         self.model.next_slot_id = self.model.next_slot_id.max(slot.id.0.saturating_add(1));
@@ -365,6 +540,7 @@ impl Engine {
         // A tile arriving here has not had focus here, whatever its ID ranked before.
         self.focus_order.retain(|&id| id != slot_id);
         self.model.workspace.slots.push(slot);
+        self.rebuild_index();
         if let Some(tile) = recalled
             && self.layout.insert_remembered(slot_id, tile, slot_bundles)
         {
@@ -391,8 +567,8 @@ impl Engine {
 
     /// Drops closed or moved-out tiles, so an ID reused later starts unranked.
     fn prune_focus_order(&mut self) {
-        let model = &self.model;
-        self.focus_order.retain(|&id| model.slot(id).is_some());
+        let slot_to_idx = &self.index.slot_to_idx;
+        self.focus_order.retain(|id| slot_to_idx.contains_key(id));
     }
 
     /// How recently `window`'s tile had focus: 0 for the most recent, None for
@@ -445,7 +621,12 @@ impl Engine {
         let fitted = (!slots.is_empty())
             .then(|| layout.fitted(settings.canvas(), &slots))
             .flatten();
-        placements_for(fitted.as_ref().unwrap_or(layout), &self.model, settings)
+        placements_for_indexed(
+            fitted.as_ref().unwrap_or(layout),
+            &self.model,
+            &self.index,
+            settings,
+        )
     }
 
     /// The requested layout and the fit on display, to make an edit again from the same start.
@@ -460,6 +641,7 @@ impl Engine {
     pub(crate) fn restore_layout_snapshot(&mut self, snapshot: LayoutSnapshot) {
         self.layout = snapshot.layout;
         self.fit = snapshot.fit;
+        self.placements_cache = None;
         self.invalidate();
     }
 
@@ -477,7 +659,11 @@ impl Engine {
         let output = settings.canvas();
         let slots = self.slot_minimums(settings, minimums);
         if slots.is_empty() {
-            return self.fit.take().is_some_and(|fit| fit.tree.is_some());
+            let changed = self.fit.take().is_some_and(|fit| fit.tree.is_some());
+            if changed {
+                self.placements_cache = None;
+            }
+            return changed;
         }
         if self
             .fit
@@ -493,6 +679,9 @@ impl Engine {
             minimums: slots,
             tree,
         });
+        if changed {
+            self.placements_cache = None;
+        }
         changed
     }
 
@@ -506,9 +695,10 @@ impl Engine {
 
     /// Each tile's slot, window and frame in `output`, in layout order.
     pub(crate) fn preview_placements(&self, output: crate::Rect) -> Vec<Placement> {
-        placements_for(
+        placements_for_indexed(
             self.display_layout(),
             &self.model,
+            &self.index,
             &Settings::for_output(output),
         )
     }
@@ -530,16 +720,11 @@ impl Engine {
     /// Hands `from`'s slot (its id, weight and place) to `to`: the window a tab
     /// group shows once the tab `from` was is moved out of it.
     pub(crate) fn rebind_window(&mut self, from: &PhysicalWindowId, to: &PhysicalWindowId) -> bool {
-        let Some(slot) = self
-            .model
-            .workspace
-            .slots
-            .iter_mut()
-            .find(|slot| slot.bound_window() == Some(from))
-        else {
+        let Some(&idx) = self.index.window_to_idx.get(from) else {
             return false;
         };
-        slot.binding = crate::BindingState::Bound(to.clone());
+        self.model.workspace.slots[idx].binding = crate::BindingState::Bound(to.clone());
+        self.rebuild_index();
         self.invalidate_layout();
         true
     }
@@ -560,19 +745,18 @@ impl Engine {
     }
 
     pub(crate) fn slot_for_window(&self, window: &PhysicalWindowId) -> Option<crate::SlotId> {
-        self.model
-            .workspace
-            .slots
-            .iter()
-            .find(|slot| slot.bound_window() == Some(window))
-            .map(|slot| slot.id)
+        self.index
+            .window_to_idx
+            .get(window)
+            .map(|&idx| self.model.workspace.slots[idx].id)
     }
 
     fn invalidate_layout(&mut self) {
         self.fit = None;
+        self.placements_cache = None;
         self.insertion_focus = self
             .insertion_focus
-            .filter(|&id| self.model.slot(id).is_some());
+            .filter(|id| self.index.slot_to_idx.contains_key(id));
         self.prune_focus_order();
         self.invalidate();
     }
@@ -599,22 +783,6 @@ impl Engine {
             shown,
         );
     }
-}
-
-fn placements_for(layout: &LayoutTree, model: &Model, settings: &Settings) -> Vec<Placement> {
-    settings
-        .spacing
-        .place(settings.usable(), layout.placements(settings.canvas()))
-        .into_iter()
-        .filter_map(|(id, frame)| {
-            let slot = model.slot(id)?;
-            Some(Placement {
-                slot: id,
-                window: slot.bound_window().cloned(),
-                frame,
-            })
-        })
-        .collect()
 }
 
 #[cfg(test)]

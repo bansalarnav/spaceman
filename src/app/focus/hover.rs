@@ -21,6 +21,11 @@ impl<B: WorkspaceBackend> WorkspaceRuntime<B> {
         if !self.config.labs().focus_follows_mouse {
             return Ok(self.status(0, &outputs));
         }
+        // Check in-memory tile ownership first so hovering unmanaged windows,
+        // floats, or the desktop avoids WindowServer/Accessibility IPCs.
+        let Some(target) = self.visible_tile(window_id, &outputs) else {
+            return Ok(self.status(0, &outputs));
+        };
         let pointer = self.backend.pointer_location();
         self.focus.note_pointer(pointer);
         self.probe_mission_control(&outputs);
@@ -40,9 +45,6 @@ impl<B: WorkspaceBackend> WorkspaceRuntime<B> {
         {
             return Ok(self.status(0, &outputs));
         }
-        let Some(target) = self.visible_tile(window_id, &outputs) else {
-            return Ok(self.status(0, &outputs));
-        };
         let focused = self.current_focus();
         if focused.as_ref() == Some(&target) {
             return Ok(self.status(0, &outputs));
@@ -61,10 +63,24 @@ impl<B: WorkspaceBackend> WorkspaceRuntime<B> {
         window_id: u32,
         outputs: &macos::DisplayOutputs,
     ) -> Option<crate::PhysicalWindowId> {
-        self.visible_workspaces(outputs)
-            .into_iter()
-            .filter(|resolved| self.scope.manages_selector(&resolved.selector))
-            .flat_map(|resolved| self.workspaces.engine(resolved.workspace).bound_windows())
-            .find(|window| window.window_id == window_id)
+        for resolved in self.visible_workspaces(outputs) {
+            if !self.scope.manages_selector(&resolved.selector) {
+                continue;
+            }
+            for slot in &self
+                .workspaces
+                .engine(resolved.workspace)
+                .model()
+                .workspace
+                .slots
+            {
+                if let Some(window) = slot.bound_window()
+                    && window.window_id == window_id
+                {
+                    return Some(window.clone());
+                }
+            }
+        }
+        None
     }
 }

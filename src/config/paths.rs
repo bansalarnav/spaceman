@@ -123,6 +123,7 @@ fn is_missing(path: &Path) -> bool {
 /// Seeds `config.toml` with `modifier = "ctrl+alt"` on a brand-new install when the active
 /// keyboard layout relies on Option to type ASCII punctuation. Custom `SPACEMAN_CONFIG` paths,
 /// existing `config.toml` files, and existing installs are left untouched.
+#[cfg(target_os = "macos")]
 pub(crate) fn seed_first_run_config() -> Result<bool, String> {
     if std::env::var_os("SPACEMAN_CONFIG").is_some() {
         return Ok(false);

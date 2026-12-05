@@ -324,6 +324,7 @@ fn focus_window_with(
     }
 }
 
+const FRONTMOST_POLL_FAST: Duration = Duration::from_millis(2);
 const FRONTMOST_POLL: Duration = Duration::from_millis(10);
 const FRONTMOST_REASSERT_EVERY: u32 = 5;
 const FRONTMOST_REASSERTS: u32 = 3;
@@ -333,6 +334,8 @@ const FRONTMOST_REASSERTS: u32 = 3;
 /// the focus every `FRONTMOST_REASSERT_EVERY` polls, at most
 /// `FRONTMOST_REASSERTS` times, stopping early if `reassert` reports the
 /// target window is gone. An app already in front needs no wait at all (#628).
+/// Early polls use a 2 ms cadence so fast WindowServer switches confirm
+/// immediately instead of sleeping a full 10 ms.
 /// Returns how many repeats were attempted.
 fn confirm_frontmost(
     mut is_frontmost: impl FnMut() -> bool,
@@ -344,7 +347,12 @@ fn confirm_frontmost(
     }
     let mut reasserts = 0;
     for poll in 1..=FRONTMOST_REASSERT_EVERY * (FRONTMOST_REASSERTS + 1) {
-        sleep(FRONTMOST_POLL);
+        let delay = if poll <= 3 {
+            FRONTMOST_POLL_FAST
+        } else {
+            FRONTMOST_POLL
+        };
+        sleep(delay);
         if is_frontmost() {
             break;
         }

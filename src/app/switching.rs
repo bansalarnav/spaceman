@@ -2,10 +2,10 @@ use super::parking::RESTORE_CONFIRM_TOLERANCE;
 use super::*;
 
 const REVEAL_SETTLE_LIMIT: Duration = Duration::from_millis(300);
-/// Poll interval while waiting for incoming windows to arrive. Each poll
-/// reads the on-screen window list from the window server, which is busy
-/// moving those same windows; polling every few frames keeps the wait short
-/// without competing with the moves (#628).
+/// Initial and maximum poll intervals while waiting for incoming windows to
+/// arrive. Starting at 2 ms catches fast WindowServer moves on the first frame
+/// while ramping up to 8 ms avoids competing with slow apps (#628).
+const REVEAL_POLL_INITIAL: Duration = Duration::from_millis(2);
 const REVEAL_POLL_INTERVAL: Duration = Duration::from_millis(8);
 /// How long a pending reveal waits before the restore write is re-issued.
 const REVEAL_REWRITE_INTERVAL: Duration = Duration::from_millis(100);
@@ -63,16 +63,16 @@ impl<B: WorkspaceBackend> WorkspaceRuntime<B> {
         // stays on screen. `previous` is hidden by this switch and keeps its
         // own departure memory below.
         let reported = self.backend.focused_window();
-        let departing_focus = self.effective_focus(reported);
+        let departing_focus = self.effective_focus(reported.clone());
         self.remember_departing_visible_focus(departing_focus, workspace, previous, &outputs);
         if previous == workspace {
             // A repeat press steps from the window the previous press focused,
             // which Accessibility may not report yet. Every other request
-            // trusts the reported focus exactly as before.
+            // trusts the reported focus already read above.
             let focused = if repeat == RepeatSwitch::CycleFocus {
-                self.current_focus()
+                self.resolve_focus(reported)
             } else {
-                self.backend.focused_window()
+                reported
             };
             // A repeat press of the shortcut for the workspace already up and
             // focused walks its tiles. With focus somewhere else (another
@@ -118,12 +118,9 @@ impl<B: WorkspaceBackend> WorkspaceRuntime<B> {
             status.hud = Some(self.hud_for(workspace, UiHudKind::Workspace, None, &outputs));
             return Ok(status);
         }
-        // The focus before the switch. A keyboard switch trusts an in-flight
-        // focus command over a stale Accessibility report; a selection (menu,
-        // HUD, swipe, back-and-forth) remembers the tile focus is reported on.
-        // Keep the raw report separately so focus_workspace_entry still guards
-        // the stale window AX reports.
-        let reported_focused_before = self.backend.focused_window();
+        // The focus before the switch, reusing the Accessibility report read
+        // above instead of issuing a second `AXFocusedWindow` round trip.
+        let reported_focused_before = reported;
         let focused_before = if repeat == RepeatSwitch::CycleFocus {
             self.resolve_focus(reported_focused_before.clone())
         } else {
@@ -426,6 +423,7 @@ impl<B: WorkspaceBackend> WorkspaceRuntime<B> {
     ) -> bool {
         let started = self.backend.now();
         let mut last_rewrite = started;
+        let mut poll_delay = REVEAL_POLL_INITIAL;
         loop {
             let pending: Vec<_> = incoming
                 .iter()
@@ -482,7 +480,8 @@ impl<B: WorkspaceBackend> WorkspaceRuntime<B> {
                 .iter()
                 .any(|window| self.parked.contains_key(window))
             {
-                self.backend.pause(REVEAL_POLL_INTERVAL);
+                self.backend.pause(poll_delay);
+                poll_delay = (poll_delay * 2).min(REVEAL_POLL_INTERVAL);
             }
         }
     }

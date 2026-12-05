@@ -41,8 +41,8 @@ use serde::{Deserialize, Serialize};
 use crate::{Axis, Rect, WorkspaceId};
 pub use fuzzy::fuzzy_title_score;
 use fuzzy::{
-    clean_title_segments, fuzzy_segments_score, normalized_identity_title,
-    strip_common_chrome_segments,
+    clean_title_segments, fuzzy_segments_score_pretokenized, normalized_identity_title,
+    strip_common_chrome_segments, tokenize_segments,
 };
 
 /// Applications remembered at once; the least recently changed is evicted.
@@ -534,6 +534,14 @@ pub fn assign_with<K: Ord + Clone>(
             })
             .collect();
         strip_common_chrome_segments(&mut cand_segs, &mut rem_segs);
+        let cand_tokens: Vec<Option<BTreeSet<&str>>> = cand_segs
+            .iter()
+            .map(|segs| segs.as_deref().map(tokenize_segments))
+            .collect();
+        let rem_tokens: Vec<Option<BTreeSet<&str>>> = rem_segs
+            .iter()
+            .map(|segs| segs.as_deref().map(tokenize_segments))
+            .collect();
         pending = claim_best_pairs(
             pending,
             remembered,
@@ -542,8 +550,10 @@ pub fn assign_with<K: Ord + Clone>(
             &allows,
             |cand_idx, _, rem_idx, _| {
                 let left = cand_segs[cand_idx].as_deref()?;
+                let left_tokens = cand_tokens[cand_idx].as_ref()?;
                 let right = rem_segs[rem_idx].as_deref()?;
-                fuzzy_segments_score(left, right)
+                let right_tokens = rem_tokens[rem_idx].as_ref()?;
+                fuzzy_segments_score_pretokenized(left, left_tokens, right, right_tokens)
             },
         );
     }

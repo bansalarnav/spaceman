@@ -552,14 +552,14 @@ impl<B: WorkspaceBackend> WorkspaceRuntime<B> {
             }
             (restored.restored_decisions, restored.added_decisions, true)
         } else {
-            let reconciliation = self.accept_scoped_observation(
+            let decisions = self.accept_scoped_observation(
                 workspace,
                 ticket,
                 &scoped_observation,
                 &settings,
                 non_tab_windows,
             )?;
-            (Vec::new(), reconciliation.decisions, false)
+            (Vec::new(), decisions, false)
         };
         self.commit_departing_space(departing_space);
         self.settle_native_fullscreen_positions(workspace, fullscreen_positions, server_frames);

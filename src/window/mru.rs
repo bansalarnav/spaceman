@@ -124,18 +124,30 @@ impl WindowMru {
         &mut self,
         mut resolve: impl FnMut(&MruEntry) -> Option<MruEntry>,
     ) -> bool {
-        let mut resolved: VecDeque<MruEntry> = VecDeque::with_capacity(self.entries.len());
-        for entry in &self.entries {
-            let Some(entry) = resolve(entry) else {
+        let mut resolved: Option<VecDeque<MruEntry>> = None;
+        for (index, entry) in self.entries.iter().enumerate() {
+            let next = resolve(entry);
+            if resolved.is_none() && next.as_ref() == Some(entry) {
                 continue;
-            };
-            if !resolved.iter().any(|known| same_window(known, &entry)) {
-                resolved.push_back(entry);
+            }
+            let out = resolved.get_or_insert_with(|| {
+                let mut buf = VecDeque::with_capacity(self.entries.len());
+                buf.extend(self.entries.iter().take(index).cloned());
+                buf
+            });
+            if let Some(entry) = next
+                && !out.iter().any(|known| same_window(known, &entry))
+            {
+                out.push_back(entry);
             }
         }
-        let changed = resolved != self.entries;
-        self.entries = resolved;
-        changed
+        if let Some(resolved) = resolved {
+            let changed = resolved != self.entries;
+            self.entries = resolved;
+            changed
+        } else {
+            false
+        }
     }
 
     #[must_use]

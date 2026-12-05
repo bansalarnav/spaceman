@@ -76,7 +76,7 @@ impl<B: WorkspaceBackend> WorkspaceRuntime<B> {
             for app in floating_apps {
                 if !self.backend.is_process_running(&app) {
                     let windows = self.workspaces.floating_windows_for_app(&app);
-                    if self.window_server_lists_app_window(&windows) {
+                    if self.window_server_lists_app_window(&windows, server_snapshot) {
                         log_event!(
                             "keeping floating {app:?}: incarnation lookup failed but \
                              the window server still lists its windows"
@@ -135,7 +135,7 @@ impl<B: WorkspaceBackend> WorkspaceRuntime<B> {
             }
         }
         let has_floating = self.workspaces.floating_entries().next().is_some();
-        self.forget_exited_apps_on_hidden_workspaces(visible);
+        self.forget_exited_apps_on_hidden_workspaces(visible, server_snapshot);
 
         self.close_recalls();
         // Before any new instance below is considered: a relaunch's new
@@ -675,7 +675,11 @@ impl<B: WorkspaceBackend> WorkspaceRuntime<B> {
     /// Hidden workspaces are not reconciled, so an app that quit while its
     /// windows were parked would otherwise keep their tiles until the
     /// workspace was shown again.
-    fn forget_exited_apps_on_hidden_workspaces(&mut self, visible: &[ResolvedWorkspace]) {
+    fn forget_exited_apps_on_hidden_workspaces(
+        &mut self,
+        visible: &[ResolvedWorkspace],
+        server_snapshot: Option<&HashMap<u32, crate::Rect>>,
+    ) {
         let mut running = HashMap::new();
         for workspace in WorkspaceId::all_slots() {
             if visible
@@ -711,7 +715,7 @@ impl<B: WorkspaceBackend> WorkspaceRuntime<B> {
                 // server itself (read directly, without asking `NSRunningApplication`)
                 // still listing one of these windows under the app's pid means the app
                 // is alive.
-                if self.window_server_lists_app_window(&windows) {
+                if self.window_server_lists_app_window(&windows, server_snapshot) {
                     log_event!(
                         "workspace {workspace}: keeping {app:?}: incarnation lookup failed but \
                          the window server still lists its windows"
@@ -749,9 +753,20 @@ impl<B: WorkspaceBackend> WorkspaceRuntime<B> {
     }
 
     /// Whether the window server lists any of `windows` under its app's pid.
-    fn window_server_lists_app_window(&mut self, windows: &[crate::PhysicalWindowId]) -> bool {
-        windows
-            .iter()
-            .any(|window| self.backend.window_server_frame(window).is_some())
+    /// Filters against the cycle's already-fetched `server_snapshot` first so
+    /// exited apps with many windows do not trigger `O(W)` full window-list IPCs.
+    fn window_server_lists_app_window(
+        &mut self,
+        windows: &[crate::PhysicalWindowId],
+        server_snapshot: Option<&HashMap<u32, crate::Rect>>,
+    ) -> bool {
+        windows.iter().any(|window| {
+            if let Some(frames) = server_snapshot
+                && !frames.contains_key(&window.window_id)
+            {
+                return false;
+            }
+            self.backend.window_server_frame(window).is_some()
+        })
     }
 }

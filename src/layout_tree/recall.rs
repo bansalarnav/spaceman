@@ -39,6 +39,20 @@ impl LayoutTree {
         (!splits.is_empty()).then_some(RememberedTile { splits })
     }
 
+    /// Records where every tile in the tree sits relative to its workspace
+    /// neighbors in a single top-down traversal, avoiding `O(S³)` repeated
+    /// ancestor/subtree scans on deep Dwindle layouts.
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    pub(crate) fn remember_all_tiles(
+        &self,
+        slot_bundles: &HashMap<SlotId, &str>,
+    ) -> HashMap<SlotId, RememberedTile> {
+        let mut out = HashMap::new();
+        let mut path = Vec::with_capacity(MAX_SPLIT_DEPTH);
+        collect_all_tiles(&self.root, slot_bundles, &mut path, &mut out);
+        out
+    }
+
     /// Inserts `slot` into `self` at its remembered split position and weight
     /// relative to whichever remembered neighbors are currently in `slot_bundles`.
     /// Returns `false` when `self` is empty or none of the remembered neighbors
@@ -62,6 +76,75 @@ impl LayoutTree {
             self.unwrap_single_split_root();
         }
         inserted
+    }
+}
+
+fn collect_all_tiles(
+    node: &Node,
+    slot_bundles: &HashMap<SlotId, &str>,
+    path: &mut Vec<RememberedSplit>,
+    out: &mut HashMap<SlotId, RememberedTile>,
+) {
+    match node {
+        Node::Leaf(slot) => {
+            if !path.is_empty() {
+                out.insert(
+                    *slot,
+                    RememberedTile {
+                        splits: path.clone(),
+                    },
+                );
+            }
+        }
+        Node::Split { axis, children, .. } => {
+            if children.len() < 2 || path.len() >= MAX_SPLIT_DEPTH {
+                for child in children {
+                    collect_all_tiles(&child.node, slot_bundles, path, out);
+                }
+                return;
+            }
+            let total: u128 = children
+                .iter()
+                .map(|child| u128::from(child.weight.max(1)))
+                .sum();
+            let child_branches: Vec<Option<RememberedBranch>> = children
+                .iter()
+                .map(|child| {
+                    let bundles = bundles_in_node(&child.node, slot_bundles);
+                    (!bundles.is_empty()).then(|| RememberedBranch {
+                        share_bps: bps_of(child.weight, total),
+                        bundles,
+                    })
+                })
+                .collect();
+            for (idx, child) in children.iter().enumerate() {
+                let before: Vec<RememberedBranch> = child_branches[..idx]
+                    .iter()
+                    .flatten()
+                    .take(MAX_SPLIT_SIBLINGS)
+                    .cloned()
+                    .collect();
+                let after: Vec<RememberedBranch> = child_branches[idx + 1..]
+                    .iter()
+                    .flatten()
+                    .take(MAX_SPLIT_SIBLINGS)
+                    .cloned()
+                    .collect();
+                let pushed = !before.is_empty() || !after.is_empty();
+                if pushed {
+                    path.push(RememberedSplit {
+                        axis: *axis,
+                        share_bps: bps_of(child.weight, total),
+                        before,
+                        after,
+                    });
+                }
+                collect_all_tiles(&child.node, slot_bundles, path, out);
+                if pushed {
+                    path.pop();
+                }
+            }
+        }
     }
 }
 

@@ -7,8 +7,8 @@ use super::*;
 
 /// How long the pointer must rest before the tile under it takes focus. Long
 /// enough that passing over a tile on the way to the menu bar never switches
-/// the app the menu bar belongs to.
-pub(super) const HOVER_DELAY: Duration = Duration::from_millis(150);
+/// the app the menu bar belongs to, while feeling responsive on hover.
+pub(super) const HOVER_DELAY: Duration = Duration::from_millis(50);
 
 /// Where the pointer rests and whether it moved there since the last hover.
 /// Only a pointer that moved and then rested counts: a resting pointer never
@@ -116,12 +116,12 @@ mod tests {
         // Moving, then passing through quickly.
         assert_eq!(hover.observe(Some((50, 10)), at(525)), None);
         assert_eq!(hover.observe(Some((90, 10)), at(550)), None);
-        assert_eq!(hover.observe(Some((90, 10)), at(650)), None);
+        assert_eq!(hover.observe(Some((90, 10)), at(575)), None);
         // Rested long enough: one hover, then nothing until it moves again.
-        assert_eq!(hover.observe(Some((90, 10)), at(700)), Some((90, 10)));
+        assert_eq!(hover.observe(Some((90, 10)), at(600)), Some((90, 10)));
         assert_eq!(hover.observe(Some((90, 10)), at(2000)), None);
         assert_eq!(hover.observe(Some((95, 10)), at(2025)), None);
-        assert_eq!(hover.observe(Some((95, 10)), at(2175)), Some((95, 10)));
+        assert_eq!(hover.observe(Some((95, 10)), at(2075)), Some((95, 10)));
     }
 
     #[test]
@@ -136,7 +136,7 @@ mod tests {
         assert_eq!(hover.observe(Some((40, 0)), at(50)), None);
         assert_eq!(hover.observe(Some((40, 0)), at(400)), None);
         assert_eq!(hover.observe(Some((41, 0)), at(425)), None);
-        assert_eq!(hover.observe(Some((41, 0)), at(575)), Some((41, 0)));
+        assert_eq!(hover.observe(Some((41, 0)), at(475)), Some((41, 0)));
     }
 
     #[test]
@@ -154,13 +154,10 @@ mod tests {
         assert_eq!(hover.observe(Some((1770, 575)), at(700)), None);
         // A fresh move hovers as usual.
         assert_eq!(hover.observe(Some((1780, 575)), at(725)), None);
-        assert_eq!(hover.observe(Some((1780, 575)), at(875)), Some((1780, 575)));
+        assert_eq!(hover.observe(Some((1780, 575)), at(775)), Some((1780, 575)));
         // Actions that choose no focus leave a pending rest alone.
         assert_eq!(hover.observe(Some((1790, 575)), at(900)), None);
         hover.note_action(&WorkerAction::Balance);
-        assert_eq!(
-            hover.observe(Some((1790, 575)), at(1050)),
-            Some((1790, 575))
-        );
+        assert_eq!(hover.observe(Some((1790, 575)), at(950)), Some((1790, 575)));
     }
 }

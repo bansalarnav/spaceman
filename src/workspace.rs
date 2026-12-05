@@ -99,41 +99,46 @@ pub(crate) struct FocusIntent {
     float: Option<PhysicalWindowId>,
 }
 
+static EMPTY_ENGINE: std::sync::LazyLock<Engine> = std::sync::LazyLock::new(Engine::default);
+
 #[derive(Clone, Debug)]
 pub struct Workspaces {
-    engines: [Engine; WorkspaceId::TOTAL_SLOTS],
-    assignments: [DisplaySelector; WorkspaceId::TOTAL_SLOTS],
+    engines: Box<[Option<Box<Engine>>; WorkspaceId::TOTAL_SLOTS]>,
+    /// Indices in `engines` that have been allocated, kept in ascending order.
+    allocated: Vec<usize>,
+    assignments: Box<[DisplaySelector; WorkspaceId::TOTAL_SLOTS]>,
     /// What each display lane and each physical display shows.
     displays: DisplayMap,
     /// Every managed window that holds no tile: floats (pinned or not) and the Scratchpad.
     residency: residency::WindowTable,
     enabled: HashSet<WorkspaceId>,
-    last_focused: [Option<crate::SlotId>; WorkspaceId::TOTAL_SLOTS],
-    last_focused_float: [Option<PhysicalWindowId>; WorkspaceId::TOTAL_SLOTS],
-    decks: [DeckMode; WorkspaceId::TOTAL_SLOTS],
+    last_focused: Box<[Option<crate::SlotId>; WorkspaceId::TOTAL_SLOTS]>,
+    last_focused_float: Box<[Option<PhysicalWindowId>; WorkspaceId::TOTAL_SLOTS]>,
+    decks: Box<[DeckMode; WorkspaceId::TOTAL_SLOTS]>,
     per_display: bool,
 }
 
 impl Default for Workspaces {
     fn default() -> Self {
         Self {
-            engines: std::array::from_fn(|_| Engine::default()),
-            assignments: std::array::from_fn(|index| {
+            engines: Box::new(std::array::from_fn(|_| None)),
+            allocated: Vec::new(),
+            assignments: Box::new(std::array::from_fn(|index| {
                 if index < WorkspaceId::COUNT {
                     Self::default_assignment(WorkspaceId::from_index(index))
                 } else {
                     DisplaySelector::Secondary
                 }
-            }),
+            })),
             displays: DisplayMap::new([
                 (DisplaySelector::Main, WorkspaceId::ONE),
                 (DisplaySelector::Secondary, WorkspaceId::SIX),
             ]),
             residency: residency::WindowTable::default(),
             enabled: WorkspaceId::numbered().collect(),
-            last_focused: std::array::from_fn(|_| None),
-            last_focused_float: std::array::from_fn(|_| None),
-            decks: [DeckMode::Split; WorkspaceId::TOTAL_SLOTS],
+            last_focused: Box::new(std::array::from_fn(|_| None)),
+            last_focused_float: Box::new(std::array::from_fn(|_| None)),
+            decks: Box::new([DeckMode::Split; WorkspaceId::TOTAL_SLOTS]),
             per_display: false,
         }
     }
@@ -144,11 +149,11 @@ impl Workspaces {
     pub(crate) fn state(&self) -> WorkspaceState {
         // An emptied workspace still keeps a split direction chosen for it (#402).
         let default_layout = crate::layout_tree::LayoutTree::default();
-        let base_engines = &self.engines[..WorkspaceId::COUNT];
-        let workspace_count = base_engines
-            .iter()
-            .rposition(|engine| {
-                !engine.model().workspace.slots.is_empty() || *engine.layout() != default_layout
+        let workspace_count = (0..WorkspaceId::COUNT)
+            .rposition(|index| {
+                self.engines[index].as_deref().is_some_and(|engine| {
+                    !engine.model().workspace.slots.is_empty() || *engine.layout() != default_layout
+                })
             })
             .map_or(WorkspaceId::NUMBERED_COUNT, |index| index + 1)
             .max(WorkspaceId::NUMBERED_COUNT);
@@ -171,18 +176,30 @@ impl Workspaces {
             ),
             fronts: self.displays.fronts_in_order(),
             axes: Vec::new(),
-            layouts: base_engines
-                .iter()
-                .take(workspace_count)
-                .map(|engine| engine.layout().clone())
+            layouts: (0..workspace_count)
+                .map(|index| {
+                    self.engines[index]
+                        .as_deref()
+                        .map_or_else(|| default_layout.clone(), |e| e.layout().clone())
+                })
                 .collect(),
-            slots: base_engines
-                .iter()
-                .take(workspace_count)
-                .map(|engine| {
-                    let slots = engine.model().workspace.slots.iter();
-                    slots
-                        .map(|slot| SavedSlot::new(slot, engine.layout()))
+            slots: (0..workspace_count)
+                .map(|index| {
+                    let Some(engine) = self.engines[index].as_deref() else {
+                        return Vec::new();
+                    };
+                    let weights = engine.layout().leaf_weights();
+                    engine
+                        .model()
+                        .workspace
+                        .slots
+                        .iter()
+                        .map(|slot| {
+                            SavedSlot::with_weight(
+                                slot,
+                                weights.get(&slot.id).copied().unwrap_or(1),
+                            )
+                        })
                         .collect()
                 })
                 .collect(),
@@ -295,7 +312,33 @@ impl Workspaces {
     /// Disables every named workspace keep rejects that nothing refers to any
     /// more: no window, no display history, no Fullscreen Layout (#424).
     pub(crate) fn retain_named(&mut self, keep: impl Fn(WorkspaceId) -> bool) {
-        let in_use = self.state().named_workspaces_in_use();
+        let mut in_use = HashSet::new();
+        for (_, ws) in self.displays.lanes() {
+            if ws.letter().is_some() {
+                in_use.insert(ws);
+            }
+        }
+        for (_, ws) in self.displays.previous_lanes() {
+            if ws.letter().is_some() {
+                in_use.insert(ws);
+            }
+        }
+        for (_, ws) in self.floating_entries() {
+            if ws.letter().is_some() {
+                in_use.insert(ws);
+            }
+        }
+        for index in WorkspaceId::NUMBERED_COUNT..WorkspaceId::COUNT {
+            let ws = WorkspaceId::from_index(index);
+            if self.last_focused[index].is_some()
+                || self.decks[index].is_monocle()
+                || self.engines[index]
+                    .as_deref()
+                    .is_some_and(|e| !e.model().workspace.slots.is_empty())
+            {
+                in_use.insert(ws);
+            }
+        }
         self.enabled.retain(|workspace| {
             workspace.letter().is_none() || keep(*workspace) || in_use.contains(workspace)
         });
@@ -308,11 +351,22 @@ impl Workspaces {
 
     #[must_use]
     pub fn engine(&self, workspace: WorkspaceId) -> &Engine {
-        &self.engines[workspace.index()]
+        self.engines[workspace.index()]
+            .as_deref()
+            .unwrap_or(&EMPTY_ENGINE)
     }
 
     pub fn engine_mut(&mut self, workspace: WorkspaceId) -> &mut Engine {
-        &mut self.engines[workspace.index()]
+        let idx = workspace.index();
+        if self.engines[idx].is_none() {
+            self.engines[idx] = Some(Box::new(Engine::default()));
+            if let Err(pos) = self.allocated.binary_search(&idx) {
+                self.allocated.insert(pos, idx);
+            }
+        }
+        self.engines[idx]
+            .as_deref_mut()
+            .unwrap_or_else(|| unreachable!("engine was just initialized"))
     }
 
     pub fn move_window(
@@ -347,30 +401,24 @@ impl Workspaces {
             crate::config::LayoutMode::Dwindle => self.last_focused[target_index],
             crate::config::LayoutMode::Columns => None,
         };
-        let (source_engine, target_engine) = if source_index < target_index {
-            let (before, after) = self.engines.split_at_mut(target_index);
-            (&mut before[source_index], &mut after[0])
-        } else {
-            let (before, after) = self.engines.split_at_mut(source_index);
-            (&mut after[0], &mut before[target_index])
-        };
-        let slot = source_engine.take_slot_with(window, mode, source_output)?;
-        target_engine.insert_slot_with(slot, mode, target_output, anchor);
+        let slot = self
+            .engine_mut(source)
+            .take_slot_with(window, mode, source_output)?;
+        self.engine_mut(target)
+            .insert_slot_with(slot, mode, target_output, anchor);
         self.prune_intents(source);
         Some(source)
     }
 
     #[must_use]
     pub fn workspace_of(&self, window: &PhysicalWindowId) -> Option<WorkspaceId> {
-        self.engines
+        self.allocated
             .iter()
-            .position(|engine| {
-                engine
-                    .model()
-                    .workspace
-                    .slots
-                    .iter()
-                    .any(|slot| slot.identity_window() == window)
+            .copied()
+            .find(|&idx| {
+                self.engines[idx]
+                    .as_deref()
+                    .is_some_and(|engine| engine.contains_identity_window(window))
             })
             .map(WorkspaceId::from_index)
     }
@@ -379,6 +427,18 @@ impl Workspaces {
     pub(crate) fn workspace_of_any(&self, window: &PhysicalWindowId) -> Option<WorkspaceId> {
         self.workspace_of(window)
             .or_else(|| self.floating_workspace_of(window))
+    }
+
+    #[must_use]
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    pub(crate) fn has_windows(&self, workspace: WorkspaceId) -> bool {
+        !self.engine(workspace).model().workspace.slots.is_empty()
+            || self.floating_entries().any(|(_, owner)| owner == workspace)
+    }
+
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    pub(crate) fn allocated_workspaces(&self) -> impl Iterator<Item = WorkspaceId> + '_ {
+        self.allocated.iter().copied().map(WorkspaceId::from_index)
     }
 
     /// The workspace's tiles in stable tile order, then its floats in a stable
@@ -408,8 +468,11 @@ impl Workspaces {
     }
 
     pub(crate) fn app_owns_tiled_windows(&self, app: &crate::AppInstanceId) -> bool {
-        WorkspaceId::all_slots()
-            .any(|workspace| self.app_instances(workspace).any(|owner| owner == app))
+        self.allocated.iter().copied().any(|idx| {
+            self.engines[idx]
+                .as_deref()
+                .is_some_and(|engine| engine.contains_app(app))
+        })
     }
 
     pub(crate) fn app_owns_windows(&self, app: &crate::AppInstanceId) -> bool {
@@ -426,6 +489,9 @@ impl Workspaces {
         mode: crate::config::LayoutMode,
         output: crate::Rect,
     ) -> bool {
+        if self.engines[workspace.index()].is_none() {
+            return false;
+        }
         let removed = self
             .engine_mut(workspace)
             .forget_app_with(app, mode, output);
@@ -453,32 +519,53 @@ impl Workspaces {
         app: &crate::AppInstanceId,
         alive: impl Fn(&PhysicalWindowId) -> bool,
     ) -> Option<WorkspaceId> {
-        let mut matches = WorkspaceId::all_slots().filter(|workspace| {
-            self.is_enabled(*workspace)
-                && (self
-                    .engine(*workspace)
-                    .model()
-                    .workspace
-                    .slots
-                    .iter()
-                    .any(|slot| {
-                        slot.belongs_to(app)
-                            && match &slot.binding {
-                                crate::BindingState::Bound(window) => alive(window),
-                                crate::BindingState::Unresolved { candidates, .. } => {
-                                    candidates.is_empty() || candidates.iter().any(&alive)
-                                }
-                            }
-                    })
-                    || self.floating_entries().any(|(window, owner)| {
-                        owner == *workspace
-                            && &window.app == app
-                            && !self.is_pinned(window)
-                            && alive(window)
-                    }))
-        });
-        let workspace = matches.next()?;
-        matches.next().is_none().then_some(workspace)
+        let mut found: Option<WorkspaceId> = None;
+        for &idx in &self.allocated {
+            let workspace = WorkspaceId::from_index(idx);
+            if !self.is_enabled(workspace) {
+                continue;
+            }
+            let Some(engine) = self.engines[idx].as_deref() else {
+                continue;
+            };
+            if !engine.contains_app(app) {
+                continue;
+            }
+            let has_live_tile = engine.model().workspace.slots.iter().any(|slot| {
+                slot.belongs_to(app)
+                    && match &slot.binding {
+                        crate::BindingState::Bound(window) => alive(window),
+                        crate::BindingState::Unresolved { candidates, .. } => {
+                            candidates.is_empty() || candidates.iter().any(&alive)
+                        }
+                    }
+            });
+            if has_live_tile {
+                if let Some(prev) = found {
+                    if prev != workspace {
+                        return None;
+                    }
+                } else {
+                    found = Some(workspace);
+                }
+            }
+        }
+        for (window, owner) in self.floating_entries() {
+            if &window.app == app
+                && self.is_enabled(owner)
+                && !self.is_pinned(window)
+                && alive(window)
+            {
+                if let Some(prev) = found {
+                    if prev != owner {
+                        return None;
+                    }
+                } else {
+                    found = Some(owner);
+                }
+            }
+        }
+        found
     }
 
     /// Candidate evidence is reserved, not owned: only reconciliation may bind
@@ -487,8 +574,12 @@ impl Workspaces {
         &'a self,
         window: &'a PhysicalWindowId,
     ) -> impl Iterator<Item = WorkspaceId> + 'a {
-        WorkspaceId::all_slots().filter(|workspace| {
-            self.engine(*workspace)
+        self.allocated.iter().copied().filter_map(move |idx| {
+            let engine = self.engines[idx].as_deref()?;
+            if !engine.has_unresolved() {
+                return None;
+            }
+            engine
                 .model()
                 .workspace
                 .slots
@@ -497,6 +588,7 @@ impl Workspaces {
                     matches!(&slot.binding, crate::BindingState::Unresolved { candidates, .. }
                     if candidates.contains(window))
                 })
+                .then(|| WorkspaceId::from_index(idx))
         })
     }
 
@@ -615,21 +707,39 @@ impl Workspaces {
     }
 
     pub(super) fn has_slot(&self, workspace: WorkspaceId, slot: crate::SlotId) -> bool {
-        self.engine(workspace).model().slot(slot).is_some()
+        self.engine(workspace).has_slot(slot)
     }
 
     pub(crate) fn inactive_windows_except(
         &self,
         visible: &HashSet<WorkspaceId>,
     ) -> Vec<(WorkspaceId, PhysicalWindowId)> {
-        WorkspaceId::all_slots()
-            .filter(|workspace| self.is_enabled(*workspace) && !visible.contains(workspace))
-            .flat_map(|workspace| {
-                self.windows(workspace)
-                    .into_iter()
-                    .map(move |window| (workspace, window))
-            })
-            .collect()
+        let mut floats_by_ws: std::collections::HashMap<WorkspaceId, Vec<PhysicalWindowId>> =
+            std::collections::HashMap::new();
+        for (window, owner) in self.floating_entries() {
+            if self.is_enabled(owner) && !visible.contains(&owner) {
+                floats_by_ws.entry(owner).or_default().push(window.clone());
+            }
+        }
+        let mut result = Vec::new();
+        for workspace in WorkspaceId::all_slots() {
+            if !self.is_enabled(workspace) || visible.contains(&workspace) {
+                continue;
+            }
+            if let Some(engine) = self.engines[workspace.index()].as_deref() {
+                result.extend(
+                    engine
+                        .bound_windows()
+                        .into_iter()
+                        .map(|window| (workspace, window)),
+                );
+            }
+            if let Some(mut floats) = floats_by_ws.remove(&workspace) {
+                floats.sort();
+                result.extend(floats.into_iter().map(|window| (workspace, window)));
+            }
+        }
+        result
     }
 }
 

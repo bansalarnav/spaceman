@@ -86,7 +86,10 @@ impl<B: WorkspaceBackend> WorkspaceRuntime<B> {
             })
             .collect();
         RuntimeDebug {
-            frontmost: self.backend.frontmost_application(),
+            frontmost: focused
+                .as_ref()
+                .map(|window| window.app.clone())
+                .or_else(|| self.backend.frontmost_application()),
             focused,
             active_workspaces: visible.iter().map(|resolved| resolved.workspace).collect(),
             displays: visible

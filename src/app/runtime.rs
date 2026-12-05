@@ -281,7 +281,7 @@ impl<B: WorkspaceBackend> WorkspaceRuntime<B> {
                     for r in self.visible_workspaces(&outputs) {
                         if self.scope.manages_selector(&r.selector)
                             && self.exact_spacing_workspaces.contains(&r.workspace)
-                            && !self.workspaces.windows(r.workspace).is_empty()
+                            && self.workspaces.has_windows(r.workspace)
                         {
                             status.failed += self
                                 .layout_workspace(r.workspace, r.output, cancelled)

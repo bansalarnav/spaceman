@@ -19,9 +19,13 @@ pub(crate) struct SavedSlot {
 
 impl SavedSlot {
     pub(crate) fn new(slot: &crate::Slot, layout: &crate::layout_tree::LayoutTree) -> Self {
+        Self::with_weight(slot, layout.weight(slot.id).unwrap_or(1))
+    }
+
+    pub(crate) fn with_weight(slot: &crate::Slot, weight: u32) -> Self {
         Self {
             id: slot.id,
-            weight: layout.weight(slot.id).unwrap_or(1),
+            weight,
             binding: slot.binding.clone(),
         }
     }

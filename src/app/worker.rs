@@ -1,10 +1,13 @@
 use super::*;
 
+const CONFIG_STAT_INTERVAL: Duration = Duration::from_millis(250);
+
 #[allow(clippy::too_many_arguments)]
 pub(super) fn spawn_worker(
     commands: Receiver<WorkerCommand>,
     results: Sender<WorkerResult>,
     cancelled: Arc<AtomicBool>,
+    worker_wake: Arc<std::sync::OnceLock<HotkeyWake>>,
     scope: ManagementScope,
     parked: HashMap<crate::PhysicalWindowId, crate::Rect>,
     config: Config,
@@ -13,6 +16,7 @@ pub(super) fn spawn_worker(
 ) {
     thread::spawn(move || {
         let mut config_stamp = crate::config::modified();
+        let mut last_config_check = Instant::now();
         let restore_on_start = workspace_state.is_none();
         let mut runtime = objc2::rc::autoreleasepool(|_| {
             let mut runtime = WorkspaceRuntime::new(scope, parked, config, workspace_state);
@@ -30,20 +34,23 @@ pub(super) fn spawn_worker(
             runtime
         });
         while let Ok(command) = commands.recv() {
-            // Every command starts uncancelled: a cancellation aimed at previous
-            // work must never abort a freshly dispatched command. Background
-            // cycles and previews remain interruptible; explicit user
-            // commands are atomic once native writes begin.
-            cancelled.store(false, Ordering::Release);
-            let stamp = crate::config::modified();
-            if stamp != config_stamp {
-                config_stamp = stamp;
-                match Config::load() {
-                    Ok(config) => {
-                        runtime.replace_config(config);
-                        log_event!("reloaded config");
+            // Do not clear `cancelled` here: the main thread resets it when
+            // draining the previous result before dispatching the next command.
+            // Clearing it on dequeue would race with a preemption or pause
+            // requested between `send()` and `recv()`.
+            let now = Instant::now();
+            if now.saturating_duration_since(last_config_check) >= CONFIG_STAT_INTERVAL {
+                last_config_check = now;
+                let stamp = crate::config::modified();
+                if stamp != config_stamp {
+                    config_stamp = stamp;
+                    match Config::load() {
+                        Ok(config) => {
+                            runtime.replace_config(config);
+                            log_event!("reloaded config");
+                        }
+                        Err(error) => log_event!("kept the previous config: {error}"),
                     }
-                    Err(error) => log_event!("kept the previous config: {error}"),
                 }
             }
             let label = command.label();
@@ -67,6 +74,11 @@ pub(super) fn spawn_worker(
             }
             if results.send(result).is_err() {
                 return;
+            }
+            // Wake the main run loop immediately so chained or preempted
+            // hotkeys/hover actions dispatch without waiting for the 25 ms timer.
+            if let Some(wake) = worker_wake.get() {
+                wake();
             }
         }
     });

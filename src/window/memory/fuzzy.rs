@@ -59,39 +59,64 @@ pub(super) fn clean_title_segments(raw: &str) -> Option<Vec<String>> {
 /// like `(3)`, `(12)`, `(99+)`, `[2]`, and collapse whitespace.
 fn strip_unread_counters(raw: &str) -> String {
     let lower = raw.to_lowercase();
-    let chars: Vec<char> = lower.chars().collect();
     let mut out = String::with_capacity(lower.len());
+    let mut need_space = false;
+    let bytes = lower.as_bytes();
     let mut i = 0;
-    while i < chars.len() {
-        let ch = chars[i];
-        if ch == '(' || ch == '[' {
-            let close = if ch == '(' { ')' } else { ']' };
-            if let Some(rel_end) = chars[i + 1..].iter().position(|&c| c == close) {
-                let inner = &chars[i + 1..i + 1 + rel_end];
+    while i < bytes.len() {
+        let b = bytes[i];
+        if b == b'(' || b == b'[' {
+            let close = if b == b'(' { b')' } else { b']' };
+            if let Some(rel_end) = bytes[i + 1..].iter().position(|&c| c == close) {
+                let inner = &lower[i + 1..i + 1 + rel_end];
                 if is_unread_counter(inner) {
-                    out.push(' ');
+                    if !out.is_empty() {
+                        need_space = true;
+                    }
                     i += rel_end + 2;
                     continue;
                 }
             }
         }
-        out.push(ch);
-        i += 1;
+        let ch = lower[i..].chars().next().unwrap_or('\0');
+        i += ch.len_utf8();
+        if ch.is_whitespace() {
+            if !out.is_empty() {
+                need_space = true;
+            }
+        } else {
+            if need_space {
+                out.push(' ');
+                need_space = false;
+            }
+            out.push(ch);
+        }
     }
-    out.split_whitespace().collect::<Vec<_>>().join(" ")
+    out
 }
 
-fn is_unread_counter(inner: &[char]) -> bool {
-    let trimmed: Vec<char> = inner
-        .iter()
-        .copied()
-        .filter(|c| !c.is_whitespace())
-        .collect();
-    if trimmed.is_empty() {
-        return false;
+fn is_unread_counter(inner: &str) -> bool {
+    let mut digits = 0usize;
+    let mut saw_plus = false;
+    for ch in inner.chars() {
+        if ch.is_whitespace() {
+            continue;
+        }
+        if saw_plus {
+            return false;
+        }
+        if ch.is_ascii_digit() {
+            digits += 1;
+            if digits > 3 {
+                return false;
+            }
+        } else if ch == '+' && digits >= 1 {
+            saw_plus = true;
+        } else {
+            return false;
+        }
     }
-    let digits = trimmed.strip_suffix(&['+']).unwrap_or(&trimmed);
-    (1..=3).contains(&digits.len()) && digits.iter().all(char::is_ascii_digit)
+    (1..=3).contains(&digits)
 }
 
 fn split_title_segments(cleaned: &str) -> Vec<String> {
@@ -193,28 +218,46 @@ pub(super) fn fuzzy_segments_score(left: &[String], right: &[String]) -> Option<
     }
     let left_tokens = tokenize_segments(left);
     let right_tokens = tokenize_segments(right);
-    if left_tokens.is_empty() || right_tokens.is_empty() {
+    fuzzy_segments_score_pretokenized(left, &left_tokens, right, &right_tokens)
+}
+
+pub(super) fn tokenize_segments(segments: &[String]) -> BTreeSet<&str> {
+    let mut tokens = BTreeSet::new();
+    for segment in segments {
+        tokens.extend(tokenize_str(segment));
+    }
+    tokens
+}
+
+pub(super) fn fuzzy_segments_score_pretokenized(
+    left: &[String],
+    left_tokens: &BTreeSet<&str>,
+    right: &[String],
+    right_tokens: &BTreeSet<&str>,
+) -> Option<u32> {
+    if left.is_empty() || right.is_empty() || left_tokens.is_empty() || right_tokens.is_empty() {
         return None;
     }
 
     // Counter-stripped exact equality (e.g. "Inbox (4) - Gmail" vs "Inbox (3) - Gmail").
     if left == right {
-        return has_non_generic_token(&left_tokens).then_some(1000);
+        return has_non_generic_token(left_tokens).then_some(1000);
     }
 
-    let shared_tokens: Vec<&str> = left_tokens
-        .intersection(&right_tokens)
-        .map(String::as_str)
-        .collect();
-    if !shared_tokens
-        .iter()
-        .any(|token| is_non_generic_token(token))
-    {
+    let mut shared_count = 0usize;
+    let mut has_non_generic_shared = false;
+    for token in left_tokens.intersection(right_tokens) {
+        shared_count += 1;
+        if !has_non_generic_shared && is_non_generic_token(token) {
+            has_non_generic_shared = true;
+        }
+    }
+    if !has_non_generic_shared {
         return None;
     }
 
     let dice_millis =
-        u32::try_from((2_000 * shared_tokens.len()) / (left_tokens.len() + right_tokens.len()))
+        u32::try_from((2_000 * shared_count) / (left_tokens.len() + right_tokens.len()))
             .unwrap_or(1000);
 
     let mut best = if dice_millis >= NON_ANCHOR_DICE_THRESHOLD {
@@ -233,34 +276,23 @@ pub(super) fn fuzzy_segments_score(left: &[String], right: &[String]) -> Option<
         } else {
             None
         };
-        if let Some(anchor) = matched_anchor {
-            let anchor_tokens = tokenize_str(anchor);
-            if has_non_generic_token(&anchor_tokens) {
-                let anchor_score = (FUZZY_MATCH_THRESHOLD + dice_millis / 2).min(999);
-                best = best.max(anchor_score);
-            }
+        if let Some(anchor) = matched_anchor
+            && tokenize_str(anchor).any(is_non_generic_token)
+        {
+            let anchor_score = (FUZZY_MATCH_THRESHOLD + dice_millis / 2).min(999);
+            best = best.max(anchor_score);
         }
     }
 
     (best >= FUZZY_MATCH_THRESHOLD).then_some(best)
 }
 
-fn tokenize_segments(segments: &[String]) -> BTreeSet<String> {
-    let mut tokens = BTreeSet::new();
-    for segment in segments {
-        tokens.extend(tokenize_str(segment));
-    }
-    tokens
-}
-
-fn tokenize_str(text: &str) -> BTreeSet<String> {
+fn tokenize_str(text: &str) -> impl Iterator<Item = &str> {
     text.split(|c: char| !c.is_alphanumeric())
         .filter(|token| token.chars().count() >= 2)
-        .map(str::to_owned)
-        .collect()
 }
 
-fn has_non_generic_token(tokens: &BTreeSet<String>) -> bool {
+fn has_non_generic_token(tokens: &BTreeSet<&str>) -> bool {
     tokens.iter().any(|token| is_non_generic_token(token))
 }
 

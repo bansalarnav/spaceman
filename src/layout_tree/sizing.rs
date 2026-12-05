@@ -3,7 +3,8 @@ use std::collections::HashMap;
 use crate::{Axis, Rect, ResizeDirection, SlotId};
 
 use super::{
-    Child, LayoutTree, MIN_TILE_EXTENT, Node, extent, leading, partition_children, trailing,
+    Child, LayoutTree, MIN_TILE_EXTENT, Node, extent, leading, partition_children,
+    partition_children_iter, tile_frame, trailing,
 };
 
 /// The smallest cell each tile may be given by a size edit: a known minimum
@@ -74,11 +75,7 @@ impl LayoutTree {
         output: Rect,
         minimums: Minimums<'_>,
     ) -> bool {
-        let Some(expected) = self
-            .placements(output)
-            .into_iter()
-            .find_map(|(candidate, frame)| (candidate == slot).then_some(frame))
-        else {
+        let Some(expected) = tile_frame(&self.root, slot, output) else {
             return false;
         };
         // A corner drag can cross one boundary on each axis. The two edits
@@ -115,8 +112,12 @@ impl LayoutTree {
         let frames = partition_children(split_frame, *axis, children);
         let before = candidate.boundary;
         let after = before + 1;
-        let pair_start = leading(frames[before], *axis);
-        let pair_end = trailing(frames[after], *axis);
+        let (Some(&before_frame), Some(&after_frame)) = (frames.get(before), frames.get(after))
+        else {
+            return false;
+        };
+        let pair_start = leading(before_frame, *axis);
+        let pair_end = trailing(after_frame, *axis);
         let before_minimum = minimum_extent(&children[before].node, *axis, minimums);
         let after_minimum = minimum_extent(&children[after].node, *axis, minimums);
         if pair_end - pair_start < before_minimum + after_minimum {
@@ -157,7 +158,12 @@ impl LayoutTree {
             return false;
         };
         let frames = partition_children(split_frame, *axis, children);
-        let pair_extent = extent(frames[index], *axis) + extent(frames[neighbor], *axis);
+        let (Some(&focused_frame), Some(&neighbor_frame)) =
+            (frames.get(index), frames.get(neighbor))
+        else {
+            return false;
+        };
+        let pair_extent = extent(focused_frame, *axis) + extent(neighbor_frame, *axis);
         let focused_minimum = minimum_extent(&children[index].node, *axis, minimums);
         let neighbor_minimum = minimum_extent(&children[neighbor].node, *axis, minimums);
         if pair_extent < focused_minimum + neighbor_minimum {
@@ -167,9 +173,9 @@ impl LayoutTree {
             ResizeDirection::Shrink => -amount,
             ResizeDirection::Grow => amount,
         };
-        let focused_extent = (extent(frames[index], *axis) + delta)
+        let focused_extent = (extent(focused_frame, *axis) + delta)
             .clamp(focused_minimum, pair_extent - neighbor_minimum);
-        if focused_extent == extent(frames[index], *axis) {
+        if focused_extent == extent(focused_frame, *axis) {
             return false;
         }
         set_pair_extents(
@@ -236,7 +242,7 @@ impl LayoutTree {
             .iter()
             .map(|child| minimum_extent(&child.node, *axis, minimums))
             .collect::<Vec<_>>();
-        if minimums.iter().sum::<i32>() > total {
+        if minimums.iter().map(|&m| i64::from(m)).sum::<i64>() > i64::from(total) {
             return false;
         }
         let mut low = 0;
@@ -245,9 +251,9 @@ impl LayoutTree {
             let middle = low + (high - low + 1) / 2;
             if minimums
                 .iter()
-                .map(|minimum| (*minimum).max(middle))
-                .sum::<i32>()
-                <= total
+                .map(|minimum| i64::from((*minimum).max(middle)))
+                .sum::<i64>()
+                <= i64::from(total)
             {
                 low = middle;
             } else {
@@ -258,7 +264,8 @@ impl LayoutTree {
             .into_iter()
             .map(|minimum| minimum.max(low))
             .collect::<Vec<_>>();
-        let mut remainder = total - extents.iter().sum::<i32>();
+        let mut remainder =
+            (i64::from(total) - extents.iter().map(|&e| i64::from(e)).sum::<i64>()) as i32;
         for extent in extents.iter_mut().filter(|extent| **extent == low) {
             if remainder == 0 {
                 break;
@@ -266,10 +273,9 @@ impl LayoutTree {
             *extent += 1;
             remainder -= 1;
         }
-        let changed = partition_children(split_frame, *axis, children)
-            .iter()
+        let changed = partition_children_iter(split_frame, *axis, children)
             .zip(&extents)
-            .any(|(frame, target)| extent(*frame, *axis) != *target);
+            .any(|(frame, target)| extent(frame, *axis) != *target);
         if !changed {
             return false;
         }
@@ -323,11 +329,10 @@ fn resize_candidate(
     let Node::Split { axis, children, .. } = node else {
         return None;
     };
-    let frames = partition_children(frame, *axis, children);
     let index = children
         .iter()
         .position(|child| child.node.contains(slot))?;
-    let child_frame = frames[index];
+    let child_frame = partition_children_iter(frame, *axis, children).nth(index)?;
     let mut candidates = Vec::new();
     if *axis == drag_axis && index > 0 && leading(expected, *axis) == leading(child_frame, *axis) {
         let coordinate = leading(current, *axis);
@@ -482,7 +487,10 @@ fn output_at(root: &Node, output: Rect, path: &[usize]) -> Rect {
         let Node::Split { axis, children, .. } = node else {
             break;
         };
-        frame = partition_children(frame, *axis, children)[index];
+        let Some(next_frame) = partition_children_iter(frame, *axis, children).nth(index) else {
+            break;
+        };
+        frame = next_frame;
         node = &children[index].node;
     }
     frame
@@ -540,7 +548,7 @@ fn minimum_extent(node: &Node, axis: Axis, minimums: Minimums<'_>) -> i32 {
         } if *split_axis == axis => children
             .iter()
             .map(|child| minimum_extent(&child.node, axis, minimums))
-            .sum(),
+            .fold(0_i32, i32::saturating_add),
         Node::Split { children, .. } => children
             .iter()
             .map(|child| minimum_extent(&child.node, axis, minimums))
@@ -556,9 +564,8 @@ fn fit_node(node: &mut Node, frame: Rect, minimums: &HashMap<SlotId, (i32, i32)>
     let Node::Split { axis, children, .. } = node else {
         return false;
     };
-    let extents = partition_children(frame, *axis, children)
-        .iter()
-        .map(|child| extent(*child, *axis))
+    let extents = partition_children_iter(frame, *axis, children)
+        .map(|child| extent(child, *axis))
         .collect::<Vec<_>>();
     let required = children
         .iter()
@@ -598,7 +605,7 @@ pub(super) fn required_extent(
         } if *split_axis == axis => children
             .iter()
             .map(|child| required_extent(&child.node, axis, minimums))
-            .sum(),
+            .fold(0_i32, i32::saturating_add),
         Node::Split { children, .. } => children
             .iter()
             .map(|child| required_extent(&child.node, axis, minimums))
@@ -611,11 +618,13 @@ pub(super) fn required_extent(
 /// the others in proportion to their slack. `None` when nothing is short or
 /// the requirements do not fit.
 fn redistribute(extents: &[i32], required: &[i32]) -> Option<Vec<i32>> {
+    let total_required: i64 = required.iter().map(|&r| i64::from(r)).sum();
+    let total_extents: i64 = extents.iter().map(|&e| i64::from(e)).sum();
     if !extents
         .iter()
         .zip(required)
-        .any(|(extent, required)| extent + MINIMUM_TOLERANCE < *required)
-        || required.iter().sum::<i32>() > extents.iter().sum::<i32>()
+        .any(|(extent, required)| extent.saturating_add(MINIMUM_TOLERANCE) < *required)
+        || total_required > total_extents
     {
         return None;
     }
@@ -624,13 +633,16 @@ fn redistribute(extents: &[i32], required: &[i32]) -> Option<Vec<i32>> {
         .zip(required)
         .map(|(extent, required)| (*extent).max(*required))
         .collect::<Vec<_>>();
-    let mut deficit = fitted.iter().sum::<i32>() - extents.iter().sum::<i32>();
+    let mut deficit = (fitted.iter().map(|&e| i64::from(e)).sum::<i64>() - total_extents) as i32;
     let slack = fitted
         .iter()
         .zip(required)
         .map(|(extent, required)| extent - required)
         .collect::<Vec<_>>();
-    let total_slack = i64::from(slack.iter().sum::<i32>());
+    let total_slack: i64 = slack.iter().map(|&s| i64::from(s)).sum();
+    if total_slack <= 0 {
+        return None;
+    }
     let mut taken = 0;
     for (extent, slack) in fitted.iter_mut().zip(&slack) {
         let share = (i64::from(deficit) * i64::from(*slack) / total_slack) as i32;
