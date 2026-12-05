@@ -64,6 +64,7 @@ mod stale_parked;
 mod state_writer;
 mod switcher;
 mod switching;
+pub mod ui_ipc;
 mod window_overlay;
 mod worker;
 

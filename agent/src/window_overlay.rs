@@ -17,7 +17,10 @@ mod stage;
 
 use std::{
     collections::HashMap,
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
     time::Duration,
 };
 
@@ -391,6 +394,7 @@ struct Panels {
 #[derive(Clone)]
 pub struct WindowOverlayDriver {
     panels: Arc<Mutex<Panels>>,
+    active: Arc<AtomicBool>,
 }
 
 pub fn install<S: 'static>(
@@ -442,18 +446,32 @@ pub fn install<S: 'static>(
             apps,
             shared,
         })),
+        active: Arc::new(AtomicBool::new(false)),
     }
 }
 
 impl WindowOverlayDriver {
+    /// Whether any Window Overlay panel is currently visible on screen.
+    #[must_use]
+    pub fn is_active(&self) -> bool {
+        self.active.load(Ordering::Acquire)
+    }
+
     /// Call on the main thread, where displays, app icons and Reduce Motion are read.
     pub fn apply(&self, news: UiWindowOverlayNews) {
         let Ok(mut panels) = self.panels.lock() else {
             return;
         };
         match news {
-            UiWindowOverlayNews::Show(overlay) => panels.show(overlay.displays),
-            UiWindowOverlayNews::Hide => panels.show(Vec::new()),
+            UiWindowOverlayNews::Show(overlay) => {
+                self.active
+                    .store(!overlay.displays.is_empty(), Ordering::Release);
+                panels.show(overlay.displays);
+            }
+            UiWindowOverlayNews::Hide => {
+                self.active.store(false, Ordering::Release);
+                panels.show(Vec::new());
+            }
         }
     }
 }

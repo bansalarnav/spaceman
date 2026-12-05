@@ -1,31 +1,47 @@
-//! Single-process macOS Rune host: runs Rune's AppKit event loop on the main
-//! thread alongside the native status item, updater, winit termination gate,
-//! a zero-polling `CFRunLoopSource` fast-path wake for global hotkeys, and a
-//! 25 ms `NSTimer` periodic pump in `NSRunLoopCommonModes`.
+//! Headless macOS AppKit daemon host + on-demand `--ui-host` Rune UI child coordinator.
+//!
+//! The always-on `spaceman-agent` process runs a pure AppKit/CoreFoundation event loop (status
+//! item, global hotkeys, AX observer, worker thread, updater, `control.sock`) with zero Rune,
+//! `wgpu`, or Metal initialization. Whenever Settings, Setup Tour, HUD, Drag Outline, Desk
+//! Switcher, or Window Overlay is needed, [`ui_process::UiProcessManager`] lazily spawns
+//! `spaceman-agent --ui-host` over a `0600` Unix socket; that child exits automatically on idle.
 
 #![allow(unsafe_code)]
+
+mod ui_child;
+mod ui_process;
 
 use std::{
     cell::{Cell, RefCell},
     ffi::c_void,
     ptr::{self, NonNull},
-    sync::Arc,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
     time::{Duration, Instant},
 };
 
 use block2::RcBlock;
 use objc2::{
-    MainThreadMarker,
+    DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send,
     rc::{Retained, autoreleasepool},
+    runtime::{AnyObject, Bool, NSObject, NSObjectProtocol},
 };
-use objc2_app_kit::NSApplication;
+use objc2_app_kit::{NSApplication, NSApplicationActivationPolicy};
 use objc2_core_foundation::{
     CFRetained, CFRunLoop, CFRunLoopSource, CFRunLoopSourceContext, kCFRunLoopCommonModes,
 };
 use objc2_foundation::{NSRunLoop, NSRunLoopCommonModes, NSTimer};
-use spaceman::app::{HostCallbacks, MainThreadAgent, PreparedAgent, TICK_INTERVAL, TickOutcome};
+use spaceman::app::{
+    HostCallbacks, MainThreadAgent, TICK_INTERVAL, TickOutcome, UiBridge,
+    ui_ipc::{DaemonToUi, UiToDaemon},
+};
 
 use crate::Ui;
+use ui_process::UiProcessManager;
+
+pub use ui_child::maybe_run as maybe_run_ui_child;
 
 unsafe extern "C" {
     fn malloc_zone_pressure_relief(zone: *mut c_void, goal: usize) -> usize;
@@ -33,19 +49,36 @@ unsafe extern "C" {
 
 /// How often the main loop asks `libmalloc` to purge empty magazines back to macOS.
 const PERIODIC_TRIM_INTERVAL: Duration = Duration::from_secs(30);
-/// Delay after closing Settings so Rune finishes dropping its GPU device before trimming.
+/// Delay after closing Settings so Rune finishes shrinking/releasing before trimming.
 const CLOSE_TRIM_DELAY: Duration = Duration::from_millis(250);
 /// Timer coalescing tolerance (5 ms on a 25 ms timer) for lower idle energy impact.
 const TIMER_TOLERANCE_SECS: f64 = 0.005;
 
-struct Launch {
-    prepared: PreparedAgent,
-    window: rune::AppHandle<Ui>,
-    setup_tour_open: bool,
+/// Thread-safe handle to signal the main `CFRunLoopSource` from any thread.
+struct SharedWake {
+    run_loop: CFRetained<CFRunLoop>,
+    source: CFRetained<CFRunLoopSource>,
 }
 
-/// Version-0 `CFRunLoopSource` installed on a run loop so hotkeys wake the loop immediately
-/// without waiting for the 25 ms `NSTimer`.
+// SAFETY: `CFRunLoopSourceSignal` and `CFRunLoopWakeUp` are documented by Apple as thread-safe.
+unsafe impl Send for SharedWake {}
+// SAFETY: `CFRunLoopSourceSignal` and `CFRunLoopWakeUp` are documented by Apple as thread-safe.
+unsafe impl Sync for SharedWake {}
+
+impl SharedWake {
+    fn signal(&self) {
+        self.source.signal();
+        self.run_loop.wake_up();
+    }
+}
+
+static SHARED_WAKE: Mutex<Option<SharedWake>> = Mutex::new(None);
+static DAEMON_RECORDING: AtomicBool = AtomicBool::new(false);
+static DAEMON_PRACTICING: AtomicBool = AtomicBool::new(false);
+static DAEMON_SAVED_SHORTCUTS: Mutex<Option<spaceman::shortcuts::Shortcuts>> = Mutex::new(None);
+
+/// Version-0 `CFRunLoopSource` installed on a run loop so hotkeys, worker completions, and UI IPC
+/// wake the loop immediately without waiting for the 25 ms `NSTimer`.
 struct WakeSource {
     run_loop: CFRetained<CFRunLoop>,
     source: CFRetained<CFRunLoopSource>,
@@ -94,7 +127,7 @@ impl Drop for WakeSource {
     }
 }
 
-/// Owns the main run loop's fast-path `WakeSource` and clears thread-local wake state on drop.
+/// Owns the main run loop's fast-path `WakeSource` and clears global wake state on drop.
 struct MainWake {
     _source: WakeSource,
 }
@@ -103,22 +136,64 @@ impl MainWake {
     fn install() -> Result<Self, String> {
         let main =
             CFRunLoop::main().ok_or_else(|| "the main run loop is unavailable".to_owned())?;
-        let wake = WakeSource::install_on(main, wake_perform)?;
-        FAST_WAKE.with(|slot| *slot.borrow_mut() = Some(wake.source.clone()));
+        let wake = WakeSource::install_on(main.clone(), wake_perform)?;
+        if let Ok(mut slot) = SHARED_WAKE.lock() {
+            *slot = Some(SharedWake {
+                run_loop: main,
+                source: wake.source.clone(),
+            });
+        }
         Ok(Self { _source: wake })
     }
 }
 
 impl Drop for MainWake {
     fn drop(&mut self) {
-        FAST_WAKE.with(|slot| *slot.borrow_mut() = None);
+        if let Ok(mut slot) = SHARED_WAKE.lock() {
+            *slot = None;
+        }
         FAST_WAKE_DEFERRED.with(|deferred| deferred.set(false));
+    }
+}
+
+struct DelegateIvars {
+    ui: UiProcessManager,
+}
+
+define_class!(
+    #[unsafe(super = NSObject)]
+    #[thread_kind = MainThreadOnly]
+    #[name = "SpacemanDaemonDelegate"]
+    #[ivars = DelegateIvars]
+    struct DaemonDelegate;
+
+    unsafe impl NSObjectProtocol for DaemonDelegate {}
+
+    impl DaemonDelegate {
+        #[unsafe(method(applicationShouldHandleReopen:hasVisibleWindows:))]
+        fn should_handle_reopen(
+            &self,
+            _app: *mut AnyObject,
+            _has_visible_windows: Bool,
+        ) -> Bool {
+            let _ = self.ivars().ui.send(DaemonToUi::OpenSettings, true);
+            Bool::YES
+        }
+    }
+);
+
+impl DaemonDelegate {
+    fn new(mtm: MainThreadMarker, ui: UiProcessManager) -> Retained<Self> {
+        let this = Self::alloc(mtm).set_ivars(DelegateIvars { ui });
+        // SAFETY: `init` on `NSObject` subclass with initialized ivars on the main thread.
+        unsafe { msg_send![super(this), init] }
     }
 }
 
 struct PumpState {
     agent: MainThreadAgent,
-    window: rune::AppHandle<Ui>,
+    bridge: UiBridge,
+    ui: UiProcessManager,
     timer: Retained<NSTimer>,
     _wake: MainWake,
 }
@@ -126,33 +201,29 @@ struct PumpState {
 impl Drop for PumpState {
     fn drop(&mut self) {
         self.timer.invalidate();
+        self.ui.shutdown();
     }
 }
 
 thread_local! {
-    static LAUNCH: RefCell<Option<Launch>> = const { RefCell::new(None) };
     static PUMP: RefCell<Option<PumpState>> = const { RefCell::new(None) };
-    static FAST_WAKE: RefCell<Option<CFRetained<CFRunLoopSource>>> = const { RefCell::new(None) };
     /// Set if the fast-path `CFRunLoopSource` fires while `PUMP` is already mutably borrowed
     /// (for example inside a nested AppKit run loop). Re-signaled once the outer borrow ends.
     static FAST_WAKE_DEFERRED: Cell<bool> = const { Cell::new(false) };
-    static STARTUP_ERROR: RefCell<Option<String>> = const { RefCell::new(None) };
-    /// Settings › Shortcuts is recording a chord; the next tick holds the hotkeys off.
-    static RECORDING_SHORTCUT: Cell<bool> = const { Cell::new(false) };
-    /// The setup tour's Try it step is showing; each tick its window is key holds the hotkeys off.
-    static PRACTICING_SHORTCUTS: Cell<bool> = const { Cell::new(false) };
-    /// A `[shortcuts]` table Settings just saved, for the next tick to register.
-    static SAVED_SHORTCUTS: RefCell<Option<spaceman::shortcuts::Shortcuts>> =
-        const { RefCell::new(None) };
-    /// Scheduled one-shot `malloc_zone_pressure_relief` deadline (e.g. right after Settings closes).
+    /// Scheduled one-shot `malloc_zone_pressure_relief` deadline.
     static MEMORY_TRIM_AT: Cell<Option<Instant>> = const { Cell::new(None) };
     /// Last periodic `malloc_zone_pressure_relief` timestamp.
     static LAST_MEMORY_TRIM: Cell<Option<Instant>> = const { Cell::new(None) };
 }
 
-/// Schedules a `malloc_zone_pressure_relief` pass once the current UI/GPU teardown settles.
+/// Schedules a `malloc_zone_pressure_relief` pass once the current UI teardown settles.
 pub fn schedule_memory_trim() {
     MEMORY_TRIM_AT.with(|slot| slot.set(Some(Instant::now() + CLOSE_TRIM_DELAY)));
+}
+
+/// Records that the Settings window closed so `--ui-host` can exit after its short grace period.
+pub fn note_settings_closed() {
+    ui_child::note_settings_closed();
 }
 
 fn maybe_trim_malloc_zones() {
@@ -180,21 +251,19 @@ fn maybe_trim_malloc_zones() {
 }
 
 /// Holds the global hotkeys off while Settings › Shortcuts records a chord, so pressing one
-/// reaches the recorder instead of moving windows. The agent takes it on its next tick, outside
-/// any Rune callback.
+/// reaches the recorder instead of moving windows.
 pub fn set_shortcut_recording(recording: bool) {
-    RECORDING_SHORTCUT.with(|slot| slot.set(recording));
+    ui_child::send_ui_event(UiToDaemon::ShortcutRecording(recording));
 }
 
 /// Holds the global hotkeys off while the setup tour's Try it step is showing and its window has
-/// the keyboard, so the step's shortcuts drive its miniature desktop instead of the real
-/// windows. With another window in front the shortcuts work as usual.
+/// the keyboard.
 pub fn set_shortcut_practice(practicing: bool) {
-    PRACTICING_SHORTCUTS.with(|slot| slot.set(practicing));
+    ui_child::set_shortcut_practice_local(practicing);
 }
 
 /// Whether the Settings window, which the setup tour draws in, is the key window.
-fn setup_window_is_key() -> bool {
+pub(super) fn setup_window_is_key() -> bool {
     MainThreadMarker::new().is_some_and(|mtm| {
         NSApplication::sharedApplication(mtm)
             .keyWindow()
@@ -204,7 +273,7 @@ fn setup_window_is_key() -> bool {
 
 /// Registers a `[shortcuts]` table Settings saved, without waiting for the config probe.
 pub fn shortcuts_saved(shortcuts: spaceman::shortcuts::Shortcuts) {
-    SAVED_SHORTCUTS.with(|slot| *slot.borrow_mut() = Some(shortcuts));
+    ui_child::send_ui_event(UiToDaemon::ShortcutsSaved(shortcuts));
 }
 
 pub fn bring_window_forward(window: &rune::AppHandle<Ui>) {
@@ -221,12 +290,10 @@ pub fn bring_window_forward(window: &rune::AppHandle<Ui>) {
 }
 
 /// Lets an already-open Settings window come to the desktop (Space) in use when Spaceman
-/// activates, instead of macOS switching to the desktop it was left on. A window not yet
-/// created opens on the active desktop anyway.
+/// activates, instead of macOS switching to the desktop it was left on.
 fn move_settings_to_active_space(mtm: MainThreadMarker) {
     use objc2_app_kit::NSWindowCollectionBehavior;
     for window in NSApplication::sharedApplication(mtm).windows().iter() {
-        // The HUD's panels keep their own behavior; only the titled Settings window moves.
         if window.title().to_string() != "Spaceman" {
             continue;
         }
@@ -250,7 +317,6 @@ pub fn float_setup_window(floating: bool) {
         NSNormalWindowLevel
     };
     for window in NSApplication::sharedApplication(mtm).windows().iter() {
-        // The HUD's panels keep their own level; only the titled Settings window moves.
         let ours = window.title().to_string() == "Spaceman";
         if ours && window.level() != level && (floating || window.level() == NSFloatingWindowLevel)
         {
@@ -282,8 +348,6 @@ pub fn run() -> Result<(), String> {
     let (prepared, bridge) = match spaceman::app::prepare() {
         Ok(ready) => ready,
         Err(error) => {
-            // If another Spaceman agent already owns control.sock, hand off any
-            // launch deep links to the running instance and exit cleanly.
             if !links.is_empty() {
                 let mut forwarded = false;
                 for link in &links {
@@ -298,117 +362,53 @@ pub fn run() -> Result<(), String> {
             return Err(error);
         }
     };
-    let initial_target = links.last().map(spaceman::deep_link::DeepLink::resolve);
-    let accessibility = spaceman::macos::accessibility_trusted();
-    let initial_tour = crate::onboarding::launch_step(accessibility);
-    let open_at_launch = initial_tour.is_some() || !accessibility || initial_target.is_some();
-    let mut app = crate::live_app(
-        bridge,
-        initial_tour,
-        accessibility,
-        initial_target,
-        open_at_launch,
-    )
-    .args(Vec::new())
-    .accessory();
-    app = if open_at_launch {
-        app.keep_running()
-    } else {
-        app.windowless()
-    };
-    let window = app.handle();
-    if open_at_launch {
-        window.set_dock_icon(true);
-    }
-    LAUNCH.with(|slot| {
-        *slot.borrow_mut() = Some(Launch {
-            prepared,
-            window: window.clone(),
-            setup_tour_open: initial_tour.is_some(),
-        });
-    });
-    window.update_if(|_, _| {
-        start_main_thread();
-        false
-    });
-    let run_result = app.try_run();
-    drop(PUMP.with(|slot| slot.borrow_mut().take()));
-    if let Some(error) = STARTUP_ERROR.with(|slot| slot.borrow_mut().take()) {
-        return Err(error);
-    }
-    run_result
-}
+    let mtm = MainThreadMarker::new().ok_or("Spaceman daemon must run on the main thread")?;
+    let app = NSApplication::sharedApplication(mtm);
+    app.setActivationPolicy(NSApplicationActivationPolicy::Accessory);
 
-fn signal_fast_wake() {
-    FAST_WAKE.with(|slot| {
-        if let Ok(guard) = slot.try_borrow()
-            && let Some(source) = guard.as_ref()
-        {
-            source.signal();
-            if let Some(main) = CFRunLoop::main() {
-                main.wake_up();
+    let bridge_for_ipc = bridge.clone();
+    let ui = UiProcessManager::start(Arc::new(move |event| match event {
+        UiToDaemon::Action(action) => {
+            bridge_for_ipc.send(action);
+            signal_fast_wake();
+        }
+        UiToDaemon::ShortcutRecording(recording) => {
+            DAEMON_RECORDING.store(recording, Ordering::Release);
+            signal_fast_wake();
+        }
+        UiToDaemon::ShortcutPractice(practicing) => {
+            DAEMON_PRACTICING.store(practicing, Ordering::Release);
+            signal_fast_wake();
+        }
+        UiToDaemon::ShortcutsSaved(shortcuts) => {
+            if let Ok(mut slot) = DAEMON_SAVED_SHORTCUTS.lock() {
+                *slot = Some(shortcuts);
+            }
+            signal_fast_wake();
+        }
+        UiToDaemon::OpenUrl(url) => {
+            if let Ok(link) = spaceman::deep_link::parse_url(&url) {
+                let _ = spaceman::control::send(&["open".into(), link.canonical_url()]);
             }
         }
-    });
-}
+    }))?;
 
-unsafe extern "C-unwind" fn wake_perform(_info: *mut c_void) {
-    autoreleasepool(|_| run_pump(true));
-}
+    let delegate = DaemonDelegate::new(mtm, ui.clone());
+    // SAFETY: `delegate` is kept alive for the entire duration of `app.run()` below.
+    unsafe {
+        let _: () = msg_send![&app, setDelegate: &*delegate];
+    }
 
-fn start_main_thread() {
-    let Some(Launch {
-        prepared,
-        window,
-        setup_tour_open,
-    }) = LAUNCH.with(|slot| slot.borrow_mut().take())
-    else {
-        return;
-    };
-    let wake = match MainWake::install() {
-        Ok(wake) => wake,
-        Err(error) => {
-            STARTUP_ERROR.with(|slot| *slot.borrow_mut() = Some(error));
-            spaceman::app::allow_immediate_termination();
-            window.quit();
-            return;
-        }
-    };
-    let settings_window = window.clone();
-    let target_window = window.clone();
-    let setup_window = window.clone();
-    let arrange_window = window.clone();
+    let wake = MainWake::install()?;
+    let ui_settings = ui.clone();
+    let ui_target = ui.clone();
+    let ui_setup = ui.clone();
+    let ui_arrange = ui.clone();
     let callbacks = HostCallbacks {
-        open_settings: Box::new(move || {
-            bring_window_forward(&settings_window);
-            Ok(())
-        }),
-        open_target: Box::new(move |target| {
-            target_window.update_if(move |ui, tx| {
-                // A pane change lands in one frame (`Ui::switch_pane`).
-                tx.instant();
-                ui.open_target(target);
-                true
-            });
-            bring_window_forward(&target_window);
-            Ok(())
-        }),
-        open_setup: Box::new(move || {
-            setup_window.update_if(|ui, _| {
-                ui.start_tour();
-                true
-            });
-            bring_window_forward(&setup_window);
-            Ok(())
-        }),
-        open_arrange: Box::new(move || {
-            arrange_window.update_if(|ui, _| {
-                ui.open_arrange_preview();
-                true
-            });
-            bring_window_forward(&arrange_window);
-            Ok(())
-        }),
+        open_settings: Box::new(move || ui_settings.send(DaemonToUi::OpenSettings, true)),
+        open_target: Box::new(move |target| ui_target.send(DaemonToUi::OpenTarget(target), true)),
+        open_setup: Box::new(move || ui_setup.send(DaemonToUi::OpenSetup, true)),
+        open_arrange: Box::new(move || ui_arrange.send(DaemonToUi::OpenArrange, true)),
         save_hud: Box::new(|enabled| {
             let mut doc = crate::rules::Doc::load();
             doc.set_hud(enabled);
@@ -416,15 +416,21 @@ fn start_main_thread() {
         }),
         wake_main_loop: Arc::new(signal_fast_wake),
     };
-    let agent = match prepared.start_main_thread(callbacks, setup_tour_open) {
-        Ok(agent) => agent,
-        Err(error) => {
-            STARTUP_ERROR.with(|slot| *slot.borrow_mut() = Some(error));
-            spaceman::app::allow_immediate_termination();
-            window.quit();
-            return;
-        }
-    };
+
+    let initial_target = links.last().map(spaceman::deep_link::DeepLink::resolve);
+    let accessibility = spaceman::macos::accessibility_trusted();
+    let initial_tour = crate::onboarding::launch_step(accessibility);
+    let open_at_launch = initial_tour.is_some() || !accessibility || initial_target.is_some();
+
+    let agent = prepared.start_main_thread(callbacks, initial_tour.is_some())?;
+    bridge.set_waker(Arc::new(signal_fast_wake));
+
+    if let Some(target) = initial_target {
+        let _ = ui.send(DaemonToUi::OpenTarget(target), true);
+    } else if open_at_launch {
+        let _ = ui.send(DaemonToUi::OpenSettings, true);
+    }
+
     let block = RcBlock::new(|_: NonNull<NSTimer>| {
         autoreleasepool(|_| run_pump(false));
     });
@@ -437,7 +443,6 @@ fn start_main_thread() {
         )
     };
     timer.setTolerance(TIMER_TOLERANCE_SECS);
-    // Keep pumping while the status-bar menu tracks pointer input.
     // SAFETY: `mainRunLoop` and `NSRunLoopCommonModes` are valid on the main thread.
     unsafe {
         NSRunLoop::mainRunLoop().addTimer_forMode(&timer, NSRunLoopCommonModes);
@@ -445,11 +450,30 @@ fn start_main_thread() {
     PUMP.with(|slot| {
         *slot.borrow_mut() = Some(PumpState {
             agent,
-            window,
+            bridge,
+            ui,
             timer,
             _wake: wake,
         });
     });
+
+    // Pure AppKit run loop — zero Rune/wgpu/Metal initialized in the daemon process.
+    app.run();
+    drop(PUMP.with(|slot| slot.borrow_mut().take()));
+    drop(delegate);
+    Ok(())
+}
+
+fn signal_fast_wake() {
+    if let Ok(guard) = SHARED_WAKE.lock()
+        && let Some(wake) = guard.as_ref()
+    {
+        wake.signal();
+    }
+}
+
+unsafe extern "C-unwind" fn wake_perform(_info: *mut c_void) {
+    autoreleasepool(|_| run_pump(true));
 }
 
 enum PumpAttempt {
@@ -468,21 +492,27 @@ fn run_pump(fast_only: bool) {
         let Some(state) = guard.as_mut() else {
             return PumpAttempt::Ran(None);
         };
-        let recording = RECORDING_SHORTCUT.with(Cell::get);
-        let practicing = PRACTICING_SHORTCUTS.with(Cell::get) && setup_window_is_key();
-        let saved =
-            SAVED_SHORTCUTS.with(|slot| slot.try_borrow_mut().ok().and_then(|mut s| s.take()));
-        // A table saved by the recorder registers before the recording's hold ends, so
-        // the hotkeys come back once, with the new chord.
+        let recording = DAEMON_RECORDING.load(Ordering::Acquire);
+        let practicing = DAEMON_PRACTICING.load(Ordering::Acquire);
+        let saved = DAEMON_SAVED_SHORTCUTS
+            .lock()
+            .ok()
+            .and_then(|mut slot| slot.take());
         if let Some(shortcuts) = saved {
             state.agent.apply_shortcuts(shortcuts);
         }
         state.agent.hold_hotkeys(recording, practicing);
-        PumpAttempt::Ran(Some(if fast_only {
+        let outcome = if fast_only {
             state.agent.drain_fast_actions()
         } else {
             state.agent.tick()
-        }))
+        };
+        let news = state.bridge.take_news();
+        if !news.is_empty() {
+            let spawn = news.requires_ui_launch();
+            let _ = state.ui.send(DaemonToUi::News(news), spawn);
+        }
+        PumpAttempt::Ran(Some(outcome))
     });
     let PumpAttempt::Ran(outcome) = attempt else {
         return;
@@ -503,9 +533,11 @@ fn handle_outcome(outcome: Option<TickOutcome>) -> bool {
         Some(TickOutcome::Continue) | None => false,
         Some(TickOutcome::Quit) => {
             if let Some(state) = PUMP.with(|slot| slot.borrow_mut().take()) {
-                let window = state.window.clone();
                 drop(state);
-                window.quit();
+            }
+            spaceman::app::allow_immediate_termination();
+            if let Some(mtm) = MainThreadMarker::new() {
+                NSApplication::sharedApplication(mtm).terminate(None);
             }
             true
         }

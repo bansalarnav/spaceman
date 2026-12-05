@@ -21,7 +21,10 @@ mod tests;
 
 use std::{
     collections::HashMap,
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicU8, Ordering},
+    },
     time::Duration,
 };
 
@@ -98,6 +101,8 @@ pub(super) struct HudOverlay {
     handle: Option<OverlayHandle<HudOverlay>>,
     hovered_workspace: Option<WorkspaceId>,
     hovered_app: Option<(WorkspaceId, String)>,
+    panel_bit: u8,
+    active_mask: Arc<AtomicU8>,
     #[cfg(test)]
     virtual_clock: Option<Arc<std::sync::atomic::AtomicU64>>,
 }
@@ -117,8 +122,25 @@ impl HudOverlay {
             handle: None,
             hovered_workspace: None,
             hovered_app: None,
+            panel_bit: 1,
+            active_mask: Arc::new(AtomicU8::new(0)),
             #[cfg(test)]
             virtual_clock: None,
+        }
+    }
+
+    fn with_active_mask(mut self, panel_bit: u8, active_mask: Arc<AtomicU8>) -> Self {
+        self.panel_bit = panel_bit;
+        self.active_mask = active_mask;
+        self
+    }
+
+    fn mark_active(&self, active: bool) {
+        if active {
+            self.active_mask.fetch_or(self.panel_bit, Ordering::Release);
+        } else {
+            self.active_mask
+                .fetch_and(!self.panel_bit, Ordering::Release);
         }
     }
 
@@ -249,6 +271,7 @@ struct Panels {
 #[derive(Clone)]
 pub struct HudDriver {
     panels: Arc<Mutex<Panels>>,
+    active_mask: Arc<AtomicU8>,
 }
 
 pub fn install<S: 'static>(
@@ -259,9 +282,11 @@ pub fn install<S: 'static>(
     apps: apps::SharedCatalog,
     sink: Arc<dyn HudSink>,
 ) -> HudDriver {
+    let active_mask = Arc::new(AtomicU8::new(0));
     let panels: Vec<Panel> = PANEL_NAMES
         .iter()
-        .map(|&name| {
+        .enumerate()
+        .map(|(index, &name)| {
             let spec = OverlaySpec {
                 name,
                 size: OVERLAY_SIZE,
@@ -284,7 +309,8 @@ pub fn install<S: 'static>(
             .poll(overlay_poll);
             let handle = app.overlay(
                 spec,
-                HudOverlay::new(enabled, style, position, Arc::clone(&sink)),
+                HudOverlay::new(enabled, style, position, Arc::clone(&sink))
+                    .with_active_mask(1u8 << index, Arc::clone(&active_mask)),
             );
             let inner = handle.clone();
             handle.update(move |overlay, _| {
@@ -301,10 +327,16 @@ pub fn install<S: 'static>(
     );
     HudDriver {
         panels: Arc::new(Mutex::new(Panels { panels, apps })),
+        active_mask,
     }
 }
 
 impl HudDriver {
+    /// Whether any HUD panel is currently visible or animating on screen.
+    #[must_use]
+    pub fn is_active(&self) -> bool {
+        self.active_mask.load(Ordering::Acquire) != 0
+    }
     /// Call on the main thread, where displays, app icons and Reduce Motion are read.
     pub fn trigger(&self, event: UiHudEvent) {
         let reduce_motion = reduce_motion();
@@ -366,6 +398,7 @@ impl HudDriver {
                 overlay.icons = icons;
                 overlay.names = names;
                 overlay.reduce_motion = reduce_motion;
+                overlay.mark_active(overlay.flow.is_up());
                 overlay.schedule_wake(now_ms, tx);
                 true
             });
@@ -426,6 +459,7 @@ impl HudDriver {
                     overlay.icons = icons;
                     overlay.names = names;
                     overlay.reduce_motion = reduce_motion;
+                    overlay.mark_active(overlay.flow.is_up());
                     overlay.schedule_wake(now_ms, tx);
                     true
                 });
@@ -509,6 +543,7 @@ impl HudDriver {
                 HudTransition::Update => {}
             }
             overlay.reduce_motion = reduce_motion;
+            overlay.mark_active(overlay.flow.is_up());
             overlay.schedule_wake(now_ms, tx);
             true
         });
@@ -525,6 +560,7 @@ impl HudDriver {
             overlay.clear_hover();
             overlay.icons.clear();
             overlay.names.clear();
+            overlay.mark_active(false);
             if let Some(handle) = &overlay.handle {
                 handle.hide();
             }
@@ -691,6 +727,7 @@ fn overlay_poll(overlay: &mut HudOverlay, _clock: f64, tx: &mut Tx) -> bool {
         overlay.clear_hover();
         overlay.icons.clear();
         overlay.names.clear();
+        overlay.mark_active(false);
         if let Some(handle) = &overlay.handle {
             handle.hide();
         }

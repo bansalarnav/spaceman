@@ -155,7 +155,7 @@ impl Ui {
     }
 
     #[cfg(target_os = "macos")]
-    fn load_live(
+    pub(crate) fn load_live(
         doc: Doc,
         bridge: UiBridge,
         initial_tour: Option<onboarding::Step>,
@@ -178,9 +178,47 @@ impl Ui {
     }
 
     #[cfg(target_os = "macos")]
+    pub(crate) fn attach_drivers(
+        &mut self,
+        hud: hud::HudDriver,
+        window_overlay: window_overlay::WindowOverlayDriver,
+        drag_overlay: drag_overlay::DragOverlayDriver,
+        switcher: switcher::SwitcherDriver,
+    ) {
+        self.hud_driver = Some(hud);
+        self.window_overlay = Some(window_overlay);
+        self.drag_overlay = Some(drag_overlay);
+        self.switcher_driver = Some(switcher);
+    }
+
+    #[cfg(target_os = "macos")]
     pub(crate) fn on_open(&mut self) {
         self.window_open = true;
         self.look_up_apps();
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(crate) const fn is_window_open(&self) -> bool {
+        self.window_open
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(crate) fn overlays_active(&self) -> bool {
+        self.hud_driver
+            .as_ref()
+            .is_some_and(hud::HudDriver::is_active)
+            || self
+                .switcher_driver
+                .as_ref()
+                .is_some_and(switcher::SwitcherDriver::is_open)
+            || self
+                .window_overlay
+                .as_ref()
+                .is_some_and(window_overlay::WindowOverlayDriver::is_active)
+            || self
+                .drag_overlay
+                .as_ref()
+                .is_some_and(drag_overlay::DragOverlayDriver::is_active)
     }
 
     /// Opens the Workspace HUD's Customize sheet. With the HUD off there is nothing to customize.
@@ -638,7 +676,10 @@ fn on_close(ui: &mut Ui, _tx: &mut Tx) {
         ui.displays = Vec::new();
         ui.displays_at = None;
         #[cfg(target_os = "macos")]
-        host::schedule_memory_trim();
+        {
+            host::note_settings_closed();
+            host::schedule_memory_trim();
+        }
     }
     if let Some(window) = &ui.window {
         window.set_dock_icon(false);
@@ -646,7 +687,7 @@ fn on_close(ui: &mut Ui, _tx: &mut Tx) {
 }
 
 #[cfg(target_os = "macos")]
-fn on_reopen(ui: &mut Ui, _has_visible_windows: bool, _tx: &mut Tx) -> bool {
+pub(crate) fn on_reopen(ui: &mut Ui, _has_visible_windows: bool, _tx: &mut Tx) -> bool {
     if let Some(window) = &ui.window {
         host::bring_window_forward(window);
     }
@@ -679,7 +720,7 @@ fn window_options() -> rune::WindowOptions {
     }
 }
 
-fn base_app() -> rune::App<Ui> {
+pub(crate) fn base_app() -> rune::App<Ui> {
     let app = playground::attach(
         rune::App::new(spec())
             .chrome(rune::Chrome {
@@ -703,71 +744,6 @@ fn base_app() -> rune::App<Ui> {
     app
 }
 
-#[cfg(target_os = "macos")]
-pub(crate) fn live_app(
-    bridge: spaceman::app::UiBridge,
-    initial_tour: Option<onboarding::Step>,
-    accessibility: bool,
-    initial_target: Option<spaceman::deep_link::OpenTarget>,
-    open_at_launch: bool,
-) -> rune::App<Ui> {
-    let doc = Doc::load();
-    let initial_hud = doc.hud();
-    let initial_style = doc.hud_style();
-    let initial_position = doc.hud_position();
-    let hud_bridge = bridge.clone();
-    let mut app = base_app()
-        .init(move || {
-            Ui::load_live(
-                doc,
-                bridge,
-                initial_tour,
-                accessibility,
-                initial_target,
-                open_at_launch,
-            )
-        })
-        .on_reopen(on_reopen)
-        .on_open_url(deep_link::on_open_url);
-    let overlay_apps = apps::SharedCatalog::default();
-    let overlay_bridge = hud_bridge.clone();
-    let send: window_overlay::CommandSink = Arc::new(move |command| {
-        overlay_bridge.send(UiAction::WindowOverlay(command));
-    });
-    let overlay = window_overlay::install(&mut app, overlay_apps.clone(), &send);
-    let drag_overlay = drag_overlay::install(&mut app);
-    let switcher_bridge = hud_bridge.clone();
-    let switcher_send: switcher::CommandSink = Arc::new(move |action| match action {
-        switcher::SwitcherAction::Hover(selection) => {
-            switcher_bridge.send(UiAction::SwitcherHover(selection));
-        }
-        switcher::SwitcherAction::Commit(selection) => {
-            switcher_bridge.send(UiAction::SwitcherCommit(selection));
-        }
-        switcher::SwitcherAction::Drop(drop) => {
-            switcher_bridge.send(UiAction::SwitcherDrop(drop));
-        }
-    });
-    let switcher_driver = switcher::install(&mut app, overlay_apps.clone(), &switcher_send);
-    let hud_sink = Arc::new(hud::LiveHudSink::new(hud_bridge, app.handle()));
-    let hud_driver = hud::install(
-        &mut app,
-        initial_hud,
-        initial_style,
-        initial_position,
-        overlay_apps,
-        hud_sink,
-    );
-    app.handle().update_if(move |ui, _| {
-        ui.hud_driver = Some(hud_driver);
-        ui.window_overlay = Some(overlay);
-        ui.drag_overlay = Some(drag_overlay);
-        ui.switcher_driver = Some(switcher_driver);
-        false
-    });
-    app
-}
-
 fn preview_mode() -> bool {
     rune::tooling::is_headless()
         || std::env::args()
@@ -781,6 +757,11 @@ fn main() {
     if std::env::args().nth(1).as_deref() == Some(spaceman::macos::symbolic_hotkeys::WATCHDOG_FLAG)
     {
         spaceman::macos::symbolic_hotkeys::run_watchdog();
+        return;
+    }
+    // On-demand Rune UI child process spawned by the headless daemon.
+    #[cfg(target_os = "macos")]
+    if host::maybe_run_ui_child() {
         return;
     }
     if preview_mode() {

@@ -4,7 +4,13 @@
 //! text, zero window titles, and `OverlayInput::None` so every pointer event passes straight
 //! through.
 
-use std::time::Duration;
+use std::{
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::Duration,
+};
 
 use rune::{
     Color, Cx, DisplayTarget, El, KeyPolicy, NativeDisplayId, OverlayHandle, OverlayInput,
@@ -149,6 +155,7 @@ pub fn outline_el(outline: &UiDragOutline) -> El {
 #[derive(Clone)]
 pub struct DragOverlayDriver {
     handle: OverlayHandle<OverlayState>,
+    active: Arc<AtomicBool>,
 }
 
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
@@ -169,10 +176,19 @@ pub fn install<S: 'static>(app: &mut rune::App<S>) -> DragOverlayDriver {
     handle.update(move |state, _| {
         state.handle = Some(inner);
     });
-    DragOverlayDriver { handle }
+    DragOverlayDriver {
+        handle,
+        active: Arc::new(AtomicBool::new(false)),
+    }
 }
 
 impl DragOverlayDriver {
+    /// Whether the drag drop-zone outline is currently shown.
+    #[must_use]
+    pub fn is_active(&self) -> bool {
+        self.active.load(Ordering::Acquire)
+    }
+
     /// Call on the main thread, where connected displays and Reduce Motion are read.
     pub fn apply(&self, outline: Option<UiDragOutline>) {
         let connected = hud::display_ids();
@@ -180,6 +196,7 @@ impl DragOverlayDriver {
             let native = *connected.get(&outline.display_id)?;
             Some((outline, native))
         });
+        self.active.store(next.is_some(), Ordering::Release);
         let reduce_motion = hud::reduce_motion();
         let handle = self.handle.clone();
         self.handle
