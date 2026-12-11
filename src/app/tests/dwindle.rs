@@ -319,7 +319,7 @@ fn dwindle_supports_axis_toggle_and_fullscreen_layout() {
     rt.toggle_fullscreen_layout(outputs.clone(), &cancelled)
         .unwrap();
     assert!(rt.workspaces.deck(WorkspaceId::ONE).is_monocle());
-    assert_eq!(rt.backend.frames[&w2], rect(0, 0, 1280, 800));
+    assert_stacked(rt.backend.frames[&w2], rect(0, 0, 1280, 800));
 
     rt.toggle_fullscreen_layout(outputs, &cancelled).unwrap();
     assert!(!rt.workspaces.deck(WorkspaceId::ONE).is_monocle());

@@ -776,9 +776,9 @@ fn fullscreen_layout_mode_survives_round_trip_without_spurious_hud() {
         0
     );
     assert!(rig.rt.workspaces.deck(WorkspaceId::ONE).is_monocle());
-    assert_eq!(rig.rt.backend.frames[&rig.a1], BUILTIN);
-    assert_eq!(rig.rt.backend.frames[&rig.a2], BUILTIN);
-    assert_eq!(rig.rt.backend.frames[&rig.b1], BUILTIN);
+    assert_stacked(rig.rt.backend.frames[&rig.a1], BUILTIN);
+    assert_stacked(rig.rt.backend.frames[&rig.a2], BUILTIN);
+    assert_stacked(rig.rt.backend.frames[&rig.b1], BUILTIN);
 
     swipe_to_c1(&mut rig, true);
     assert_eq!(

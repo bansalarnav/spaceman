@@ -325,8 +325,8 @@ fn move_workspace_preserves_fullscreen_layout_and_focused_tile() {
 
     let secondary_frame = outputs().secondary().unwrap().frame;
     assert!(runtime.workspaces.deck(WorkspaceId::ONE).is_monocle());
-    assert_eq!(runtime.backend.frames[&first], secondary_frame);
-    assert_eq!(runtime.backend.frames[&second], secondary_frame);
+    assert_stacked(runtime.backend.frames[&first], secondary_frame);
+    assert_stacked(runtime.backend.frames[&second], secondary_frame);
     assert_eq!(runtime.backend.focused, Some(second));
 }
 

@@ -271,7 +271,7 @@ impl<B: WorkspaceBackend> WorkspaceRuntime<B> {
         dragged: &crate::PhysicalWindowId,
         cancelled: &AtomicBool,
     ) -> usize {
-        self.place_deck(workspace, &mut placements, &settings);
+        self.place_deck(workspace, &mut placements, settings);
         let results =
             self.backend
                 .apply_managed_during_drag(&placements, settings, dragged, cancelled);

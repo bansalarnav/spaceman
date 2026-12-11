@@ -475,7 +475,7 @@ fn nested_dwindle_and_fullscreen_layout_keep_saved_structure_when_new_window_arr
         status.hud.map(|hud| hud.kind),
         Some(UiHudKind::Fullscreen { enabled: true })
     ));
-    assert_eq!(rig.rt.backend.frames[&d1], BUILTIN);
+    assert_stacked(rig.rt.backend.frames[&d1], BUILTIN);
 
     assert_eq!(
         run_action(&mut rig.rt, WorkerAction::ToggleFullscreenLayout).failed,

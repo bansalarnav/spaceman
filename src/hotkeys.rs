@@ -704,6 +704,7 @@ mod tests {
                 (62, 'k', false, false),
                 (63, 'l', false, false),
                 (64, 'f', false, false),
+                (1, 's', false, false),
                 (65, '/', false, false),
                 (66, '-', false, false),
                 (67, '=', false, false),
@@ -816,7 +817,7 @@ mod tests {
     }
 
     #[test]
-    fn full_plan_contains_all_thirty_seven_registrations() {
+    fn full_plan_contains_all_thirty_eight_registrations() {
         let enabled = WorkspaceId::numbered().collect::<Vec<_>>();
         let plan = HotkeyPlan::from_layout(&enabled, &Shortcuts::default(), &layout()).unwrap();
         assert_eq!(plan.registrations.len(), 38);
@@ -887,6 +888,7 @@ mod tests {
                 (62, 'k', false, false),
                 (63, 'l', false, false),
                 (64, 'f', false, false),
+                (1, 's', false, false),
                 (65, '/', true, false),
                 (66, '-', false, false),
                 (67, '=', false, false),
@@ -912,6 +914,7 @@ mod tests {
                 (62, 'k', false, false),
                 (63, 'l', false, false),
                 (64, 'f', false, false),
+                (1, 's', false, false),
                 (65, '/', false, false),
                 (66, '-', false, false),
                 (67, '=', false, false),
@@ -949,6 +952,7 @@ mod tests {
                 (40, 'k', false, false),
                 (37, 'l', false, false),
                 (3, 'f', false, false),
+                (1, 's', false, false),
                 (0x1a, '/', true, false),
                 (0x1b, '-', false, false),
                 (0x1d, '=', true, false),
@@ -1003,6 +1007,7 @@ mod tests {
                 (40, 'k', false, false),
                 (37, 'l', false, false),
                 (3, 'f', false, false),
+                (1, 's', false, false),
                 (0x2c, '/', true, false),
                 (0x1b, '-', false, false),
                 (0x18, '=', false, false),
@@ -1311,6 +1316,7 @@ mod tests {
                 (40, 'k', false, false),
                 (37, 'l', false, false),
                 (3, 'f', false, false),
+                (1, 's', false, false),
                 (26, '7', false, false),
                 (26, '/', true, false),
                 (44, '-', false, false),

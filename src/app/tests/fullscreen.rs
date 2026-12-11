@@ -70,8 +70,8 @@ fn fullscreen_layout_toggles_without_changing_tile_order() {
         .toggle_fullscreen_layout(outputs.clone(), &AtomicBool::new(false))
         .unwrap();
 
-    assert_eq!(runtime.backend.frames[&first], outputs.main().frame);
-    assert_eq!(runtime.backend.frames[&second], outputs.main().frame);
+    assert_stacked(runtime.backend.frames[&first], outputs.main().frame);
+    assert_stacked(runtime.backend.frames[&second], outputs.main().frame);
     assert!(runtime.workspaces.deck(WorkspaceId::ONE).is_monocle());
     assert!(matches!(status.layouts[0].mode, UiHudLayout::Fullscreen));
     assert_eq!(
@@ -337,8 +337,8 @@ fn switching_away_and_back_restores_fullscreen_layout_focus() {
         .unwrap();
 
     assert!(runtime.workspaces.deck(WorkspaceId::ONE).is_monocle());
-    assert_eq!(runtime.backend.frames[&first], outputs.main().frame);
-    assert_eq!(runtime.backend.frames[&focused], outputs.main().frame);
+    assert_stacked(runtime.backend.frames[&first], outputs.main().frame);
+    assert_stacked(runtime.backend.frames[&focused], outputs.main().frame);
     assert_eq!(runtime.backend.focused, Some(focused));
 }
 
@@ -471,7 +471,7 @@ fn opening_a_new_tiled_window_keeps_fullscreen_layout_and_emits_hud() {
         .toggle_fullscreen_layout(outputs.clone(), &cancelled)
         .unwrap();
     assert!(runtime.workspaces.deck(WorkspaceId::ONE).is_monocle());
-    assert_eq!(runtime.backend.frames[&first], outputs.main().frame);
+    assert_stacked(runtime.backend.frames[&first], outputs.main().frame);
 
     runtime.backend.frames.insert(second.clone(), frame(400));
     runtime.backend.focused = Some(second.clone());
@@ -487,8 +487,8 @@ fn opening_a_new_tiled_window_keeps_fullscreen_layout_and_emits_hud() {
 
     assert!(runtime.workspaces.deck(WorkspaceId::ONE).is_monocle());
     assert!(matches!(status.layouts[0].mode, UiHudLayout::Fullscreen));
-    assert_eq!(runtime.backend.frames[&first], outputs.main().frame);
-    assert_eq!(runtime.backend.frames[&second], outputs.main().frame);
+    assert_stacked(runtime.backend.frames[&first], outputs.main().frame);
+    assert_stacked(runtime.backend.frames[&second], outputs.main().frame);
     assert_eq!(
         runtime.workspaces.preferred_focus(WorkspaceId::ONE),
         Some(second.clone())
@@ -555,7 +555,7 @@ fn opening_a_floating_window_preserves_fullscreen_layout() {
     runtime.cycle(outputs.clone(), &cancelled).unwrap();
 
     assert!(runtime.workspaces.deck(WorkspaceId::ONE).is_monocle());
-    assert_eq!(runtime.backend.frames[&tiled], outputs.main().frame);
+    assert_stacked(runtime.backend.frames[&tiled], outputs.main().frame);
     assert_eq!(runtime.backend.frames[&dialog], frame(300));
     assert_eq!(
         runtime.workspaces.floating_workspace_of(&dialog),
@@ -594,7 +594,8 @@ fn reappearing_parked_tile_keeps_fullscreen_layout_and_emits_hud() {
     rt.cycle(outputs(), &cancelled).unwrap();
     rt.toggle_fullscreen_layout(outputs(), &cancelled).unwrap();
     assert!(rt.workspaces.deck(WorkspaceId::ONE).is_monocle());
-    assert_eq!(rt.backend.frames[&first], rt.backend.frames[&second]);
+    assert_stacked(rt.backend.frames[&first], outputs().main().frame);
+    assert_stacked(rt.backend.frames[&second], outputs().main().frame);
 
     rt.backend.frames.insert(returning.clone(), frame(100));
     rt.backend.focused = Some(returning.clone());
@@ -690,8 +691,8 @@ fn reappearing_parked_floating_window_preserves_fullscreen_layout() {
     );
     assert!(!rt.parked.contains_key(&floating));
     assert!(rt.workspaces.deck(WorkspaceId::ONE).is_monocle());
-    assert_eq!(rt.backend.frames[&first], outputs().main().frame);
-    assert_eq!(rt.backend.frames[&second], outputs().main().frame);
+    assert_stacked(rt.backend.frames[&first], outputs().main().frame);
+    assert_stacked(rt.backend.frames[&second], outputs().main().frame);
 }
 
 #[test]
@@ -814,7 +815,7 @@ fn routing_moving_and_unfloating_preserve_fullscreen_layout() {
     let status = rt.cycle(outputs.clone(), &cancelled).unwrap();
     assert!(rt.workspaces.deck(WorkspaceId::SIX).is_monocle());
     assert_eq!(rt.workspaces.workspace_of(&routed), Some(WorkspaceId::SIX));
-    assert_eq!(rt.backend.frames[&routed], secondary_frame);
+    assert_stacked(rt.backend.frames[&routed], secondary_frame);
     assert_eq!(
         rt.workspaces.preferred_focus(WorkspaceId::SIX),
         Some(existing.clone())

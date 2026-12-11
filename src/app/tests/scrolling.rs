@@ -29,21 +29,23 @@ fn run(runtime: &mut WorkspaceRuntime<FakeBackend>, action: WorkerAction) {
     result.unwrap();
 }
 
-/// The last frame written to `window`.
+/// Where `window` is now.
 fn written(
     runtime: &WorkspaceRuntime<FakeBackend>,
     window: &crate::PhysicalWindowId,
 ) -> crate::Rect {
-    runtime
-        .backend
-        .calls
-        .iter()
-        .rev()
-        .find_map(|call| match call {
-            BackendCall::Apply(applied, frame) if applied == window => Some(*frame),
-            _ => None,
-        })
-        .unwrap_or_else(|| panic!("{window:?} never laid out"))
+    runtime.backend.frames[window]
+}
+
+/// Every window's frame, for assertion messages.
+fn all(runtime: &WorkspaceRuntime<FakeBackend>, windows: &[crate::PhysicalWindowId]) -> String {
+    format!(
+        "{:?}",
+        windows
+            .iter()
+            .map(|window| runtime.backend.frames.get(window).copied())
+            .collect::<Vec<_>>()
+    )
 }
 
 fn on_screen(frame: crate::Rect) -> bool {
@@ -59,14 +61,14 @@ fn scrolling_layout_scrolls_to_each_focused_column_and_peeks_the_rest() {
     assert!(on_screen(written(&runtime, &windows[1])));
     assert_eq!(written(&runtime, &windows[3]).x, 1000 - PEEK);
 
-    for target in 1..4 {
+    for target in windows.iter().skip(1) {
         run(&mut runtime, WorkerAction::Focus(Direction::Right));
-        assert_eq!(runtime.backend.focused.as_ref(), Some(&windows[target]));
-        let frame = written(&runtime, &windows[target]);
-        assert!(on_screen(frame), "column {target} at {frame:?}");
+        assert_eq!(runtime.backend.focused.as_ref(), Some(target));
+        let frame = written(&runtime, target);
+        assert!(on_screen(frame), "{target:?} at {frame:?}");
     }
     let first = written(&runtime, &windows[0]);
-    assert_eq!(first.x + first.width, PEEK);
+    assert_eq!(first.x + first.width, PEEK, "{}", all(&runtime, &windows));
 }
 
 #[test]

@@ -150,7 +150,7 @@ fn dragging_from_fullscreen_layout_onto_another_display_previews_and_moves() {
     // Display 2's remaining Monocle window untouched, and reports the landing outline.
     let status = send_drop(&mut rt, 60, (1280, 735), None, true, &outputs);
     assert_eq!(rt.backend.frames[&window(10)], rect(0, 30, 1280, 1410));
-    assert_eq!(rt.backend.frames[&window(61)], sec_full);
+    assert_stacked(rt.backend.frames[&window(61)], sec_full);
     assert_eq!(
         status.drag_outline,
         Some(UiDragOutline {

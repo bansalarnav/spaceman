@@ -767,6 +767,32 @@ fn window(id: u32) -> crate::PhysicalWindowId {
     }
 }
 
+/// A Fullscreen Layout tile's frame: `whole`, less at most a peek at either
+/// end of its long axis where the stack continues.
+#[track_caller]
+fn assert_stacked(frame: crate::Rect, whole: crate::Rect) {
+    let peek = crate::workspace::PEEK;
+    let span = |start: i32, len: i32, whole_start: i32, whole_len: i32| {
+        start >= whole_start
+            && start <= whole_start + peek
+            && start + len <= whole_start + whole_len
+            && start + len >= whole_start + whole_len - peek
+    };
+    let ok = if whole.height > whole.width {
+        frame.x == whole.x
+            && frame.width == whole.width
+            && span(frame.y, frame.height, whole.y, whole.height)
+    } else {
+        frame.y == whole.y
+            && frame.height == whole.height
+            && span(frame.x, frame.width, whole.x, whole.width)
+    };
+    assert!(
+        ok,
+        "{frame:?} is not a Fullscreen Layout frame of {whole:?}"
+    );
+}
+
 fn frame(x: i32) -> crate::Rect {
     crate::Rect {
         x,

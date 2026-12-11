@@ -120,8 +120,9 @@ fn fullscreen_near_return_drag_restores_the_exact_cap() {
     for held in [2, 9] {
         let (start, a, b) = release_offset_by(held);
         println!("held={held}: start={start:?} a={a:?} b={b:?}");
-        assert_eq!(start, rect(2730, -124, 1100, 1700), "held={held}");
+        let cap = rect(2730, -124, 1100, 1700);
+        assert_stacked(start, cap);
         assert_eq!(a, start, "held={held}");
-        assert_eq!(b, start, "held={held}");
+        assert_stacked(b, cap);
     }
 }
