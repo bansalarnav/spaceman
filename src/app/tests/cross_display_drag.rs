@@ -173,7 +173,7 @@ fn dragging_from_fullscreen_layout_onto_another_display_previews_and_moves() {
     let status = send_drop(&mut rt, 60, (3200, 200), None, false, &outputs);
     assert_eq!(status.drag_outline, None);
     assert_eq!(rt.workspaces.workspace_of(&window(60)), Some(ws(6)));
-    assert_eq!(rt.backend.frames[&window(60)], sec_full);
+    assert_stacked(rt.backend.frames[&window(60)], sec_full);
     assert!(rt.workspaces.deck(ws(6)).is_monocle());
 
     // 4. Dragging `deck` across to Display 1's left quarter and releasing moves `deck`

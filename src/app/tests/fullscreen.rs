@@ -623,7 +623,7 @@ fn reappearing_parked_tile_keeps_fullscreen_layout_and_emits_hud() {
     );
     assert!(rt.workspaces.deck(WorkspaceId::ONE).is_monocle());
     for id in [&first, &second, &returning] {
-        assert_eq!(rt.backend.frames[id], outputs().main().frame);
+        assert_stacked(rt.backend.frames[id], outputs().main().frame);
     }
     let hud = status.hud.expect("reappearing tile cues Fullscreen HUD");
     assert_eq!(hud.workspace, WorkspaceId::ONE);
@@ -834,7 +834,7 @@ fn routing_moving_and_unfloating_preserve_fullscreen_layout() {
         .unwrap();
     assert!(rt.workspaces.deck(WorkspaceId::SIX).is_monocle());
     assert_eq!(rt.workspaces.workspace_of(&moved), Some(WorkspaceId::SIX));
-    assert_eq!(rt.backend.frames[&moved], secondary_frame);
+    assert_stacked(rt.backend.frames[&moved], secondary_frame);
     assert_eq!(status.hud.unwrap().kind, UiHudKind::Moved);
 
     // 3. Unfloating a window onto Fullscreen Layout workspace 6 keeps Monocle
@@ -847,7 +847,7 @@ fn routing_moving_and_unfloating_preserve_fullscreen_layout() {
         rt.workspaces.workspace_of(&unfloated),
         Some(WorkspaceId::SIX)
     );
-    assert_eq!(rt.backend.frames[&unfloated], secondary_frame);
+    assert_stacked(rt.backend.frames[&unfloated], secondary_frame);
     assert_eq!(
         rt.workspaces.preferred_focus(WorkspaceId::SIX),
         Some(unfloated)

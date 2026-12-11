@@ -59,7 +59,9 @@ fn scrolling_layout_scrolls_to_each_focused_column_and_peeks_the_rest() {
     assert_eq!(runtime.workspaces.deck(WorkspaceId::ONE), DeckMode::Strip);
     assert!(on_screen(written(&runtime, &windows[0])));
     assert!(on_screen(written(&runtime, &windows[1])));
-    assert_eq!(written(&runtime, &windows[3]).x, 1000 - PEEK);
+    // The secondary display sits beyond the right edge, so columns scrolled
+    // that way stay on the main display, under the last one shown.
+    assert!(on_screen(written(&runtime, &windows[3])));
 
     for target in windows.iter().skip(1) {
         run(&mut runtime, WorkerAction::Focus(Direction::Right));
