@@ -40,6 +40,7 @@ mod residency;
 mod restart_recall;
 mod rules;
 mod scratchpad;
+mod scrolling;
 mod settle_grace;
 mod space_transitions;
 mod spacing;

@@ -136,7 +136,7 @@ impl HotkeyPlan {
         shortcuts: &Shortcuts,
         layout: &LayoutSnapshot,
     ) -> Result<Self, String> {
-        let mut plan = PlanBuilder::new(layout, 18 + enabled.len() * 2 + shortcuts.bindings.len());
+        let mut plan = PlanBuilder::new(layout, 19 + enabled.len() * 2 + shortcuts.bindings.len());
         // `[shortcuts]` bindings claim their chords first, so a built-in shortcut on the same
         // chord quietly gives way instead of colliding.
         for binding in &shortcuts.bindings {
@@ -222,6 +222,12 @@ fn push_defaults(plan: &mut PlanBuilder<'_>, enabled: &[WorkspaceId], base: u32)
             base | SHIFT_KEY,
             WorkerAction::ToggleFullscreenLayout,
             "toggle fullscreen layout",
+        ),
+        (
+            LogicalKey::Character('s'),
+            base | SHIFT_KEY,
+            WorkerAction::ToggleScrollingLayout,
+            "toggle scrolling layout",
         ),
         (
             LogicalKey::Semantic(SemanticKey::Space),
@@ -334,6 +340,7 @@ fn worker_action(command: &Command) -> WorkerAction {
         Command::MoveDirection(direction) => WorkerAction::Reorder(*direction),
         Command::Layout => WorkerAction::ToggleLayout,
         Command::Fullscreen => WorkerAction::ToggleFullscreenLayout,
+        Command::Scrolling => WorkerAction::ToggleScrollingLayout,
         Command::Float => WorkerAction::ToggleFloat,
         Command::Pin => WorkerAction::TogglePin,
         Command::Resize(direction) => WorkerAction::Resize(*direction),
@@ -812,8 +819,8 @@ mod tests {
     fn full_plan_contains_all_thirty_seven_registrations() {
         let enabled = WorkspaceId::numbered().collect::<Vec<_>>();
         let plan = HotkeyPlan::from_layout(&enabled, &Shortcuts::default(), &layout()).unwrap();
-        assert_eq!(plan.registrations.len(), 37);
-        assert!(plan.registrations.capacity() >= 37);
+        assert_eq!(plan.registrations.len(), 38);
+        assert!(plan.registrations.capacity() >= 38);
         let move_ws = plan
             .registrations
             .iter()
@@ -1460,7 +1467,7 @@ mod tests {
         let enabled = WorkspaceId::numbered().collect::<Vec<_>>();
         let plan = HotkeyPlan::from_layout(&enabled, &Shortcuts::default(), &us).unwrap();
         assert_eq!(chords(&plan, "focus right"), vec![(63, OPTION_KEY)]);
-        assert_eq!(plan.registrations.len(), 37);
+        assert_eq!(plan.registrations.len(), 38);
         assert!(plan.warnings.is_empty(), "{:?}", plan.warnings);
     }
 

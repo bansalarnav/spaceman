@@ -350,7 +350,7 @@ impl<B: WorkspaceBackend> WorkspaceRuntime<B> {
         if focused_is_frontmost
             && let Some(focused) = remembered_focus.as_ref()
             && let Some(workspace) = self.workspaces.workspace_of(focused)
-            && self.workspaces.deck(workspace).is_monocle()
+            && self.workspaces.deck(workspace).follows_focus()
             && !attempted_focus_restore.contains(&workspace)
             && visible
                 .iter()

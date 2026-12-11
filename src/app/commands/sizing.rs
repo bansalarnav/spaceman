@@ -12,6 +12,9 @@ impl<B: WorkspaceBackend> WorkspaceRuntime<B> {
         outputs: macos::DisplayOutputs,
         cancelled: &AtomicBool,
     ) -> Result<CycleStatus, String> {
+        if let Some(result) = self.resize_strip_columns(direction, &outputs, cancelled) {
+            return result;
+        }
         let mut start = None;
         let mut written = None;
         let mut rounds = super::super::minimums::learning_rounds(0);

@@ -248,7 +248,7 @@ option_click_keep_visible = true      # default: true; Option-click won't hide t
 - **Commands:** `"none"` (unbinds a built-in chord) or `switch WORKSPACE`, `switch next|prev`,
   `move WORKSPACE [--follow]`, `move next|prev [--follow]`, `move-tab WORKSPACE [--follow]`,
   `back-and-forth`, `move-workspace [next|prev|DISPLAY]`, `focus left|down|up|right|next|prev`,
-  `move-direction left|down|up|right`, `layout`, `fullscreen`, `float`, `pin`, `resize shrink|grow`,
+  `move-direction left|down|up|right`, `layout`, `fullscreen`, `scrolling`, `float`, `pin`, `resize shrink|grow`,
   `resize width|height POINTS`, `balance`, and `retile` (see [Controls › CLI](controls.md#cli)).
   Bindings claim chords ahead of built-ins; with `defaults = false`, at least one command must be
   bound. Duplicate chords or unknown keys/commands are config errors; bindings for disabled

@@ -398,7 +398,7 @@ impl Workspaces {
                     .get(index)
                     .copied()
                     .unwrap_or(false);
-                self.set_deck(workspace, DeckMode::from_fullscreen(monocle));
+                self.set_deck(workspace, DeckMode::from_flags(monocle, false));
             }
         }
     }

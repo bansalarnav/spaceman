@@ -4,6 +4,7 @@ mod drag;
 mod float;
 mod float_drop;
 mod gesture;
+mod scrolling;
 mod sizing;
 pub(super) use drag::{CrossDisplayDrop, apply_cross_display_drop};
 #[cfg(test)]
@@ -71,9 +72,7 @@ impl<B: WorkspaceBackend> WorkspaceRuntime<B> {
         }
         let settings = self.layout_settings(output);
         let mut placements = self.workspaces.engine(workspace).placements(&settings);
-        self.workspaces
-            .deck(workspace)
-            .place(&mut placements, settings.single());
+        self.place_deck(workspace, &mut placements, &settings);
         let tile_frame = placements
             .into_iter()
             .find(|placement| placement.window.as_ref() == Some(window))
@@ -169,6 +168,9 @@ impl<B: WorkspaceBackend> WorkspaceRuntime<B> {
         cancelled: &AtomicBool,
         origin: CommandOrigin,
     ) -> Result<CycleStatus, String> {
+        if self.workspaces.deck(workspace).is_strip() {
+            return self.reorder_column(window, workspace, direction, outputs, cancelled);
+        }
         self.workspaces
             .deck(workspace)
             .require_split("reordering")?;
@@ -392,7 +394,12 @@ impl<B: WorkspaceBackend> WorkspaceRuntime<B> {
         workspace: WorkspaceId,
         window: &crate::PhysicalWindowId,
     ) -> Result<(), String> {
-        if !self.workspaces.deck(workspace).is_monocle() {
+        let deck = self.workspaces.deck(workspace);
+        if deck.is_strip() {
+            self.workspaces.remember_focus(workspace, window);
+            return Ok(());
+        }
+        if !deck.is_monocle() {
             return Ok(());
         }
         self.focus.settle_fullscreen(workspace);
@@ -454,7 +461,7 @@ impl<B: WorkspaceBackend> WorkspaceRuntime<B> {
         Ok(status)
     }
 
-    fn relayout_persist(
+    pub(super) fn relayout_persist(
         &mut self,
         workspace: WorkspaceId,
         outputs: &macos::DisplayOutputs,

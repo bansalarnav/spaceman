@@ -114,9 +114,7 @@ impl<B: WorkspaceBackend> WorkspaceRuntime<B> {
                     .workspaces
                     .engine(overlay.workspace)
                     .placements(&settings);
-                self.workspaces
-                    .deck(overlay.workspace)
-                    .place(&mut placements, settings.single());
+                self.place_deck(overlay.workspace, &mut placements, &settings);
                 let _ = self.backend.apply_managed_during_drag(
                     &placements,
                     &settings,
@@ -273,9 +271,7 @@ impl<B: WorkspaceBackend> WorkspaceRuntime<B> {
         dragged: &crate::PhysicalWindowId,
         cancelled: &AtomicBool,
     ) -> usize {
-        self.workspaces
-            .deck(workspace)
-            .place(&mut placements, settings.single());
+        self.place_deck(workspace, &mut placements, &settings);
         let results =
             self.backend
                 .apply_managed_during_drag(&placements, settings, dragged, cancelled);

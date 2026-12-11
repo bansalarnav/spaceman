@@ -305,8 +305,9 @@ impl<B: WorkspaceBackend> WorkspaceRuntime<B> {
         Ok(status)
     }
 
-    /// Fullscreen Layout tiles share one frame, so spatial navigation cannot
-    /// tell them apart. Left/up and right/down instead step backward and
+    /// Fullscreen Layout tiles share one frame, and Scrolling Layout columns
+    /// scrolled away pile up at the edges, so spatial navigation cannot tell
+    /// them apart. Left/up and right/down instead step backward and
     /// forward through the stable tile order, without wrapping, so the ends of
     /// the stack still lead to the adjacent display.
     fn stacked_target(
@@ -315,7 +316,9 @@ impl<B: WorkspaceBackend> WorkspaceRuntime<B> {
         focused: &crate::PhysicalWindowId,
         direction: Direction,
     ) -> Option<crate::PhysicalWindowId> {
-        if !self.workspaces.deck(workspace).is_monocle() {
+        let deck = self.workspaces.deck(workspace);
+        let across = matches!(direction, Direction::Left | Direction::Right);
+        if !deck.is_monocle() && !(deck.is_strip() && across) {
             return None;
         }
         let windows = self.workspaces.engine(workspace).bound_windows();

@@ -147,6 +147,7 @@ pub(super) const fn is_focused_command(input: &QueuedInput) -> bool {
                 | WorkerAction::ResizeTo(..)
                 | WorkerAction::Balance
                 | WorkerAction::ToggleFullscreenLayout
+                | WorkerAction::ToggleScrollingLayout
                 | WorkerAction::ToggleFloat
                 | WorkerAction::TogglePin
         )

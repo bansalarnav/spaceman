@@ -19,6 +19,7 @@ reports `Hotkeys unavailable`.
 | `Option+/` | Toggle the active workspace layout's root horizontal/vertical axis |
 | `Option+-` / `Option+=` | Shrink or grow the focused tile by 50 points at its immediate split |
 | `Option+Shift+F` | Toggle workspace-wide Fullscreen Layout without macOS native fullscreen |
+| `Option+Shift+S` | Toggle workspace-wide Scrolling Layout (columns on a strip that scrolls to focus) |
 | `Option+Shift+Space` | Float the focused window above the tiles, or tile it again |
 | 3- or 4-finger swipe left/right | Step to the next or previous occupied workspace on the display under the pointer |
 
@@ -56,7 +57,9 @@ Layout and focus, and persists the monitor assignment (or swaps matching `1`–`
 
 **Fullscreen Layout** (`Option+Shift+F`, indicated by a filled menu-bar glyph) gives every tiled
 window the full padded display area (centered within `single_window_max_width` and
-`single_window_max_height` when set) and raises the focused tile. `Option+H/K` and `Option+L/J` step
+`single_window_max_height` when set) and raises the focused tile. With more than one tile, the
+focused tile gives up a 12 pt sliver on each side the stack continues toward (left and right, or
+top and bottom on a portrait display), where the tiles before and after it peek out. `Option+H/K` and `Option+L/J` step
 backward and forward through the stack without wrapping, continuing onto adjacent displays past
 either end; Option-backtick wraps through tiles and floats, and Command-backtick cycles same-app
 windows as usual. Leaving the workspace parks stacked windows back-to-front so covered tiles never
@@ -66,6 +69,18 @@ last tile closes or moves away, another window arrives first, or Spaceman restar
 exits Fullscreen Layout and flips the root split axis; dragging a tile onto another display moves
 it there, while same-display drag/reorder, resize, and balance require leaving Fullscreen Layout
 first.
+
+**Scrolling Layout** (`Option+Shift+S`, `spaceman ctl scrolling`) lays a workspace's tiles out as
+full-height columns, in tile order, on a horizontal strip wider than the display, and scrolls the
+strip so the focused column is whole on screen, like niri. Columns scrolled away keep a 12 pt
+sliver at the edge they left by. `Option+H/L` step through the columns (scrolling as needed, and
+continuing onto adjacent displays past either end), `Option+Shift+H/L` move the focused column
+left or right, and `Option+-`/`Option+=` step the workspace's column width through 1/3, 1/2
+(the default), 2/3, and full. Clicking a column's sliver focuses and scrolls to it. Toggling
+Fullscreen Layout from Scrolling Layout switches modes; either toggle again returns to the split
+layout. Columns extend past a display edge only where no other display sits beyond it, and pause
+or quit lays the workspace out split first so no window is left off screen. The mode persists
+across restarts; column width does not.
 
 **Floating** (`Option+Shift+Space`) lifts a tile out of the split tree (re-filling its space) into a
 centered card at 72% × 78% of the work area, capped at `1280 × 860` pt and never larger than the
@@ -223,7 +238,7 @@ links `~/.local/bin/spaceman`, and direct ZIP installs bundle
 | `spaceman ctl move-app BUNDLE_ID WORKSPACE` | Move every managed window of `BUNDLE_ID` to `WORKSPACE` |
 | `spaceman ctl focus left\|down\|up\|right\|next\|prev` | Focus in a direction (including empty adjacent displays) or cycle workspace windows |
 | `spaceman ctl move-direction left\|down\|up\|right` | Move or nest the focused tile in that direction |
-| `spaceman ctl layout` / `fullscreen` / `float` / `pin` | Toggle root split axis, Fullscreen Layout, floating, or cross-workspace pin |
+| `spaceman ctl layout` / `fullscreen` / `scrolling` / `float` / `pin` | Toggle root split axis, Fullscreen Layout, Scrolling Layout, floating, or cross-workspace pin |
 | `spaceman ctl resize shrink\|grow` | Shrink or grow the focused tile by 50 points at its immediate split |
 | `spaceman ctl resize width\|height POINTS` | Resize the focused window to `1`–`16384` points (gaps excluded; siblings clamped `>= 50` pt) |
 | `spaceman ctl balance` / `retile` | Equalize the immediate split (respecting minimums) / force an immediate observation and retile |

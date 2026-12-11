@@ -80,6 +80,8 @@ pub(super) struct WorkspaceRuntime<B = MacWorkspaceBackend> {
     /// When each workspace last left Fullscreen Layout by a toggle: a drag
     /// whose button went down before then started in Fullscreen (#619).
     pub(super) fullscreen_left_at: HashMap<WorkspaceId, Instant>,
+    /// The focused tile each focus-following deck was last laid out around.
+    pub(super) deck_anchor: Box<[Option<crate::SlotId>; WorkspaceId::TOTAL_SLOTS]>,
     /// Fullscreen Layout tiles each workspace lost to a hide or minimize,
     /// whose return brings the mode back once it emptied (#668).
     pub(super) fullscreen_set_aside: HashMap<WorkspaceId, cycle::SetAsideTiles>,
@@ -235,6 +237,11 @@ impl<B: WorkspaceBackend> WorkspaceRuntime<B> {
                 }
                 // Pausing mid-drag discards the gesture and its previews (#387, #389).
                 self.abandon_gesture(outputs.as_ref(), cancelled);
+                // Scrolling Layout leaves columns mostly off screen: lay them
+                // out split so every window is in reach once tiling stops.
+                if let Some(outputs) = &outputs {
+                    self.unscroll_visible(outputs, cancelled);
+                }
                 let requested = self.parked.len();
                 // Restored scratchpad windows are ordinary windows when tiling resumes.
                 self.clear_scratchpad();
@@ -258,6 +265,10 @@ impl<B: WorkspaceBackend> WorkspaceRuntime<B> {
                 return None;
             }
         };
+        let result = result.map(|mut status| {
+            status.failed += self.settle_deck_focus(&outputs, cancelled);
+            status
+        });
         self.sync_scratchpad(&outputs);
         self.check_arrangement(&outputs);
         self.reconcile_mru();
@@ -350,6 +361,7 @@ impl<B: WorkspaceBackend> WorkspaceRuntime<B> {
             WorkerAction::ToggleFullscreenLayout => {
                 self.toggle_fullscreen_layout(outputs, cancelled)
             }
+            WorkerAction::ToggleScrollingLayout => self.toggle_scrolling_layout(outputs, cancelled),
             WorkerAction::ToggleFloat => self.toggle_float(outputs, cancelled),
             WorkerAction::TogglePin => self.toggle_pin(outputs, cancelled),
             WorkerAction::Scratchpad(command) => {
@@ -439,6 +451,7 @@ impl<B: WorkspaceBackend> WorkspaceRuntime<B> {
             focus: super::focus::FocusTracker::with_fullscreen_restore(fullscreen_restore),
             gesture: None,
             fullscreen_left_at: HashMap::new(),
+            deck_anchor: Box::new([None; WorkspaceId::TOTAL_SLOTS]),
             fullscreen_set_aside: HashMap::new(),
             exact_spacing_workspaces: WorkspaceId::all_slots().filter(|_| has_spacing).collect(),
             persisted_workspace_state,
@@ -578,9 +591,7 @@ impl<B: WorkspaceBackend> WorkspaceRuntime<B> {
                 .workspaces
                 .engine(resolved.workspace)
                 .placements(&settings);
-            self.workspaces
-                .deck(resolved.workspace)
-                .place(&mut placements, settings.single());
+            self.place_deck(resolved.workspace, &mut placements, &settings);
             let display = Some(settings.usable());
             tiles.extend(placements.into_iter().filter_map(|placement| {
                 placement.window.map(|window| NavigationTile {

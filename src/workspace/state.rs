@@ -86,6 +86,9 @@ pub(crate) struct WorkspaceState {
     pub(super) last_focused: Vec<Option<crate::SlotId>>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(super) fullscreen_layout: Vec<bool>,
+    /// Workspaces in Scrolling Layout.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(super) scrolling_layout: Vec<bool>,
     /// Legacy per-window maximize intent. A populated entry migrates the
     /// workspace into fullscreen layout mode.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -102,6 +105,7 @@ impl WorkspaceState {
             || self.axes.len() > WorkspaceId::COUNT
             || self.last_focused.len() > WorkspaceId::COUNT
             || self.fullscreen_layout.len() > WorkspaceId::COUNT
+            || self.scrolling_layout.len() > WorkspaceId::COUNT
             || self.maximized.len() > WorkspaceId::COUNT
         {
             return Err("workspace state contains more than 36 workspaces".into());

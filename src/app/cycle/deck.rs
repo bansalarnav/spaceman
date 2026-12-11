@@ -11,7 +11,7 @@
 //! or a move away emptying the workspace, a toggle, or another window
 //! arriving first ends it. All of this lives in memory only.
 use super::*;
-use crate::workspace::DeckMode;
+use crate::workspace::{DeckMode, DeckView};
 
 /// A Fullscreen Layout workspace's tiles that left by a hide or minimize, or
 /// into native fullscreen.
@@ -39,13 +39,114 @@ impl<B: WorkspaceBackend> WorkspaceRuntime<B> {
     ) {
         let deck = self.workspaces.deck(workspace);
         if deck == DeckMode::Split {
+            self.deck_anchor[workspace.index()] = None;
             return;
         }
-        deck.place(placements, settings.single());
+        let first = self.place_deck(workspace, placements, settings);
+        if deck.is_strip() {
+            self.workspaces.set_strip_scroll(workspace, first);
+        }
+        self.deck_anchor[workspace.index()] = self.workspaces.last_focused_tile(workspace);
         let engine = self.workspaces.engine_mut(workspace);
         for placement in placements.iter() {
             engine.record_placement_target(placement.slot, placement.frame);
         }
+    }
+
+    /// Project `placements` through `workspace`'s deck mode without recording
+    /// anything; returns the Scrolling Layout's first shown column.
+    pub(in crate::app) fn place_deck(
+        &self,
+        workspace: WorkspaceId,
+        placements: &mut [crate::Placement],
+        settings: &Settings,
+    ) -> usize {
+        let deck = self.workspaces.deck(workspace);
+        if deck == DeckMode::Split {
+            return 0;
+        }
+        let view = self.deck_view(workspace, placements, settings);
+        deck.place(placements, &view)
+    }
+
+    fn deck_view(
+        &self,
+        workspace: WorkspaceId,
+        placements: &[crate::Placement],
+        settings: &Settings,
+    ) -> DeckView {
+        let focused = self
+            .workspaces
+            .last_focused_tile(workspace)
+            .and_then(|slot| {
+                placements
+                    .iter()
+                    .position(|placement| placement.slot == slot)
+            });
+        let usable = settings.usable();
+        let output = settings.output;
+        // A side another display sits beyond keeps every column on this display.
+        let (mut open_left, mut open_right) = (true, true);
+        if let Some(outputs) = self.displays.known_outputs() {
+            let left = output.x;
+            let right = output.x + output.width;
+            for screen in outputs.screens() {
+                if screen.contains_center(output) {
+                    continue;
+                }
+                let overlaps_rows =
+                    screen.y < output.y + output.height && output.y < screen.y + screen.height;
+                if !overlaps_rows {
+                    continue;
+                }
+                if screen.x + screen.width <= left + 1 && screen.x + screen.width >= left - 1 {
+                    open_left = false;
+                }
+                if screen.x >= right - 1 && screen.x <= right + 1 {
+                    open_right = false;
+                }
+            }
+        }
+        DeckView {
+            whole: settings.single(),
+            usable,
+            gap: settings.spacing.inner,
+            focused,
+            scroll: self.workspaces.strip_scroll(workspace),
+            width: self.workspaces.strip_width(workspace),
+            open_left,
+            open_right,
+        }
+    }
+
+    /// Relayout visible workspaces whose deck frames follow focus once their
+    /// focused tile moved since their last layout: a Fullscreen Layout peek or a
+    /// Scrolling Layout scroll.
+    pub(in crate::app) fn settle_deck_focus(
+        &mut self,
+        outputs: &macos::DisplayOutputs,
+        cancelled: &AtomicBool,
+    ) -> usize {
+        if self.backend.mouse_down() {
+            return 0;
+        }
+        let mut failed = 0;
+        for resolved in self.visible_workspaces(outputs) {
+            let workspace = resolved.workspace;
+            if !self.workspaces.deck(workspace).follows_focus()
+                || !self.scope.manages_selector(&resolved.selector)
+            {
+                continue;
+            }
+            let focused = self.workspaces.last_focused_tile(workspace);
+            if focused.is_none() || focused == self.deck_anchor[workspace.index()] {
+                continue;
+            }
+            failed += self
+                .layout_workspace(workspace, resolved.output, cancelled)
+                .failed;
+        }
+        failed
     }
 
     /// Before a reconciliation of `workspace`: resume Fullscreen Layout when

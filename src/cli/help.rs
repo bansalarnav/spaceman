@@ -285,6 +285,7 @@ pub(crate) fn ctl_help(executable: &str) -> String {
         "                             Reorder the focused window in a direction",
         "  layout                     Toggle the workspace split axis",
         "  fullscreen                 Toggle Fullscreen Layout on the active workspace",
+        "  scrolling                  Toggle Scrolling Layout (niri-style columns) on the active workspace",
         "  float                      Float the focused window above the tiles, or tile it again",
         "  pin                        Float the focused window and show it on every workspace of its display, or unpin it",
         "  resize <shrink|grow>       Adjust the focused window's layout weight",

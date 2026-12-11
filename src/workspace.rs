@@ -11,7 +11,9 @@ mod lanes;
 mod pools;
 mod residency;
 mod state;
-pub(crate) use deck::DeckMode;
+#[cfg(test)]
+pub(crate) use deck::PEEK;
+pub(crate) use deck::{DeckMode, DeckView, StripWidth};
 pub(crate) use display_map::DisplayMap;
 pub use id::WorkspaceId;
 pub(crate) use residency::{FloatCause, Residency};
@@ -115,6 +117,9 @@ pub struct Workspaces {
     last_focused: Box<[Option<crate::SlotId>; WorkspaceId::TOTAL_SLOTS]>,
     last_focused_float: Box<[Option<PhysicalWindowId>; WorkspaceId::TOTAL_SLOTS]>,
     decks: Box<[DeckMode; WorkspaceId::TOTAL_SLOTS]>,
+    /// Scrolling Layout: the first column each workspace last showed.
+    strip_scroll: Box<[usize; WorkspaceId::TOTAL_SLOTS]>,
+    strip_width: Box<[StripWidth; WorkspaceId::TOTAL_SLOTS]>,
     per_display: bool,
 }
 
@@ -139,6 +144,8 @@ impl Default for Workspaces {
             last_focused: Box::new(std::array::from_fn(|_| None)),
             last_focused_float: Box::new(std::array::from_fn(|_| None)),
             decks: Box::new([DeckMode::Split; WorkspaceId::TOTAL_SLOTS]),
+            strip_scroll: Box::new([0; WorkspaceId::TOTAL_SLOTS]),
+            strip_width: Box::new([StripWidth::Half; WorkspaceId::TOTAL_SLOTS]),
             per_display: false,
         }
     }
@@ -160,6 +167,10 @@ impl Workspaces {
         let fullscreen_flags: Vec<bool> = self.decks[..WorkspaceId::COUNT]
             .iter()
             .map(|deck| deck.is_monocle())
+            .collect();
+        let scrolling_flags: Vec<bool> = self.decks[..WorkspaceId::COUNT]
+            .iter()
+            .map(|deck| deck.is_strip())
             .collect();
         WorkspaceState {
             active: sorted(
@@ -211,6 +222,7 @@ impl Workspaces {
             pinned: sorted(self.residency.hand_pinned().cloned()),
             last_focused: trimmed(&self.last_focused[..WorkspaceId::COUNT], Option::is_some),
             fullscreen_layout: trimmed(&fullscreen_flags, |enabled| *enabled),
+            scrolling_layout: trimmed(&scrolling_flags, |enabled| *enabled),
             maximized: Vec::new(),
             display_pools: self.saved_display_pools(),
         }
@@ -229,6 +241,7 @@ impl Workspaces {
             pinned,
             last_focused,
             fullscreen_layout,
+            scrolling_layout,
             maximized,
             display_pools,
         } = state;
@@ -283,7 +296,8 @@ impl Workspaces {
             self.last_focused[index] = legacy_maximized.or_else(|| valid_slot(&last_focused));
             let monocle = fullscreen_layout.get(index).copied().unwrap_or(false)
                 || legacy_maximized.is_some();
-            self.set_deck(workspace, DeckMode::from_fullscreen(monocle));
+            let strip = scrolling_layout.get(index).copied().unwrap_or(false);
+            self.set_deck(workspace, DeckMode::from_flags(monocle, strip));
         }
         self.restore_display_pools(display_pools);
         self.displays.restore_fronts(fronts);
@@ -697,6 +711,22 @@ impl Workspaces {
     pub(crate) fn set_deck(&mut self, workspace: WorkspaceId, deck: DeckMode) {
         let empty = self.engine(workspace).model().workspace.slots.is_empty();
         self.decks[workspace.index()] = if empty { DeckMode::Split } else { deck };
+    }
+
+    pub(crate) fn strip_width(&self, workspace: WorkspaceId) -> StripWidth {
+        self.strip_width[workspace.index()]
+    }
+
+    pub(crate) fn set_strip_width(&mut self, workspace: WorkspaceId, width: StripWidth) {
+        self.strip_width[workspace.index()] = width;
+    }
+
+    pub(crate) fn strip_scroll(&self, workspace: WorkspaceId) -> usize {
+        self.strip_scroll[workspace.index()]
+    }
+
+    pub(crate) fn set_strip_scroll(&mut self, workspace: WorkspaceId, first: usize) {
+        self.strip_scroll[workspace.index()] = first;
     }
 
     pub(crate) fn prune_intents(&mut self, workspace: WorkspaceId) {

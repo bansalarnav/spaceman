@@ -328,6 +328,8 @@ pub enum Command {
     MoveDirection(Direction),
     Layout,
     Fullscreen,
+    /// Toggle Scrolling Layout: columns on a strip that scrolls to focus.
+    Scrolling,
     Float,
     /// Pin the focused window on every workspace of its display, or unpin it.
     Pin,
@@ -338,7 +340,7 @@ pub enum Command {
     Retile,
 }
 
-pub const COMMAND_USAGE: &str = "switch WORKSPACE|switch next|prev|move WORKSPACE [--follow]|move next|prev [--follow]|move-tab WORKSPACE [--follow]|back-and-forth|move-workspace [next|prev|DISPLAY]|focus DIR|focus next|focus prev|move-direction DIR|layout|fullscreen|float|pin|resize shrink|resize grow|resize width|height POINTS|balance|retile|none";
+pub const COMMAND_USAGE: &str = "switch WORKSPACE|switch next|prev|move WORKSPACE [--follow]|move next|prev [--follow]|move-tab WORKSPACE [--follow]|back-and-forth|move-workspace [next|prev|DISPLAY]|focus DIR|focus next|focus prev|move-direction DIR|layout|fullscreen|scrolling|float|pin|resize shrink|resize grow|resize width|height POINTS|balance|retile|none";
 
 /// `[shortcuts]` as written.
 #[derive(Deserialize)]
@@ -562,6 +564,7 @@ pub fn parse_command(source: &str) -> Result<Option<Command>, String> {
         ["move-direction", direction] => Command::MoveDirection(direction.parse()?),
         ["layout"] => Command::Layout,
         ["fullscreen"] => Command::Fullscreen,
+        ["scrolling"] => Command::Scrolling,
         ["float"] => Command::Float,
         ["pin"] => Command::Pin,
         ["resize", "shrink"] => Command::Resize(ResizeDirection::Shrink),
@@ -636,6 +639,7 @@ impl Command {
             Self::MoveDirection(direction) => format!("move window {direction}"),
             Self::Layout => "toggle layout".into(),
             Self::Fullscreen => "toggle fullscreen layout".into(),
+            Self::Scrolling => "toggle scrolling layout".into(),
             Self::Float => "toggle floating window".into(),
             Self::Pin => "toggle pinned window".into(),
             Self::Resize(ResizeDirection::Shrink) => "shrink layout".into(),
